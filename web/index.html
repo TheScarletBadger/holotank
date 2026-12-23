@@ -1,0 +1,42 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Holotank</title>
+<link rel="icon" href="/icon.png">
+<link rel="stylesheet" href="/style.css">
+<script type="importmap">
+{"imports": {
+  "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.min.js",
+  "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+}}
+</script>
+</head>
+<body>
+<main id="view"><p id="notice" hidden></p></main>
+<aside>
+  <header><h1>Holotank</h1><span id="status">Connecting</span></header>
+  <h2>World map</h2>
+  <pre id="map"></pre>
+  <h2>Commands</h2>
+  <div id="log" role="log"></div>
+  <form id="form">
+    <input id="command" aria-label="Command" autocomplete="off" spellcheck="false" placeholder="move(to=[3, -2])">
+    <button>Run</button>
+  </form>
+  <p class="hint">Try <code>move(to="north wall")</code>, <code>conjure_object(type="sofa", at="north wall")</code>,
+    <code>use_object(object="sofa_1")</code>, <code>modify_object(object="sofa_1", color="red")</code>,
+    <code>remove_object(object="sofa_1")</code> or <code>reset()</code> to empty the room.</p>
+</aside>
+<script>
+  setTimeout(() => {
+    if (window.holotank) return;
+    const notice = document.getElementById('notice');
+    notice.textContent = 'The 3D room could not load. It needs an internet connection to fetch Three.js, and a browser with WebGL.';
+    notice.hidden = false;
+  }, 8000);
+</script>
+<script type="module" src="/main.js"></script>
+</body>
+</html>

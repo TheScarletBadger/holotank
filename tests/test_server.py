@@ -1,0 +1,49 @@
+import asyncio
+import json
+
+from aiohttp.test_utils import TestClient, TestServer
+
+import server
+
+
+def with_server(save, steps):
+    async def go():
+        async with TestClient(TestServer(server.make_app(save))) as client:
+            return await steps(client)
+    return asyncio.run(go())
+
+
+async def send(client, text):
+    reply = await client.post("/api/command", json={"text": text})
+    return await reply.json()
+
+
+def test_room_survives_a_restart(tmp_path):
+    save = tmp_path / "data" / "room.json"
+
+    async def first(client):
+        async with client.ws_connect("/ws") as ws:
+            assert (await ws.receive_json())["objects"] == []
+            assert (await send(client, 'conjure_object(type="lantern", at=[1, 1])'))["ok"]
+            seen = [json.loads((await ws.receive()).data) for _ in range(30)]
+            assert any(m["robot"]["gesture"] for m in seen)
+        assert not (await send(client, 'use_object(object="sofa_1")'))["ok"]
+
+    async def second(client):
+        return await (await client.get("/api/state")).json()
+
+    with_server(save, first)
+    state = with_server(save, second)
+    assert [o["id"] for o in state["objects"]] == ["lantern_1"]
+    assert "LAST ACTION use_object: Error" in state["map"]
+
+
+def test_unreadable_save_is_kept(tmp_path):
+    save = tmp_path / "room.json"
+    save.write_text("{ not json")
+
+    async def steps(client):
+        assert (await send(client, 'move(face="east")'))["ok"]
+    with_server(save, steps)
+    assert [f.read_text() for f in tmp_path.glob("room-unreadable-*.json")] == ["{ not json"]
+    assert json.loads(save.read_text())["robot"]["heading"] == 90
