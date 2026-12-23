@@ -11,11 +11,15 @@ import re
 from dataclasses import replace
 
 from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SPOTLIGHTS, SIZE_WORDS, SPECS, label)
-from .placement import (as_kind, as_name, as_point, find_item, heading_to, is_number, nearest_fit, place, problem,
-                        wall_name)
+from .paint import (MAX_LAYERS, PATTERNS, Layer, clean_svg, listed, pattern_name, surface_name, surface_size)
+from .placement import (as_kind, as_name, as_point, corner_name, corner_point, find_item, find_layer, heading_to, is_number,
+                        nearest_fit, place, problem, wall_name)
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
                     facing as facing_text, fmt, point)
 
+NO_FACING = "A spotlight has no facing, so that was ignored. Aim it with target, such as target=[0, 2]."
+NO_TARGET = "Only a spotlight has a target, so that was ignored."
+PAINT_REACH = 1.0           # the robot paints from this close to a surface
 STAND_GAP = RADIUS + 0.02   # from the edge of a seat to where the robot stands before sitting
 SIT_BACK = 0.2              # how far behind the seat's front edge it sits
 
@@ -124,8 +128,8 @@ def pick_color(value):
     raise ToolError(f'There is no colour called "{value}". Colours: {", ".join(COLORS)}, or a code such as "#ff8800".')
 
 
-def pick_size(item, size):
-    """Apply a size, given as a word or in metres, to an item."""
+def pick_size(item, size, notes):
+    """Apply a size, given as a word or in metres, to an item. `notes` says so when it had to be limited."""
     spec = item.spec
     if isinstance(size, str) and size.strip().lower() in SIZE_WORDS:
         k = SIZE_WORDS[size.strip().lower()]
@@ -140,9 +144,13 @@ def pick_size(item, size):
     names, usual = ((["width", "height"], [spec.w, spec.h]) if spec.wall else
                     (["width", "depth"], [spec.w, spec.d]) if spec.flat else
                     (["width", "depth", "height"], [spec.w, spec.d, spec.h]))
-    if isinstance(size, (list, tuple)) and len(size) == len(usual) and all(map(is_number, size)) \
-            and all(u * 0.5 - 1e-6 <= s <= u * 2 + 1e-6 for s, u in zip(size, usual)):
-        given = dict(zip(names, map(float, size)))
+    if isinstance(size, (list, tuple)) and len(size) in (2, 3) and all(is_number(s) and s > 0 for s in size) \
+            and not (spec.wall and len(size) == 3):
+        size = [*size, *usual[len(size):]][:len(usual)]     # a rug needs no height, and a table's can be left out
+        fitted = [min(max(float(s), round(u * 0.5, 3)), round(u * 2, 3)) for s, u in zip(size, usual)]
+        if any(abs(f - s) > 1e-6 for f, s in zip(fitted, size)):
+            notes.append(f"Made it {' x '.join(f'{f:g}' for f in fitted)} m, as close as a {label(item.kind)} can get to that size.")
+        given = dict(zip(names, fitted))
         return replace(item, w=given["width"], d=given.get("depth", item.d), h=given.get("height", item.h))
     ranges = ", ".join(f"{n} {u * 0.5:.2f} to {u * 2:.2f}" for n, u in zip(names, usual))
     raise ToolError(f'size for a {label(item.kind)} must be "small", "medium", "large" or [{", ".join(names)}] in metres: {ranges}.')
@@ -179,12 +187,27 @@ def move(world, to=None, face=None):
     if to is None and face is None:
         raise ToolError('move needs "to", "face" or both, such as move(to=[3, -2], face="north").')
     path, goal, name, heading, blocked, near = [], world.origin, None, None, False, ()
-    if isinstance(to, str) and wall_name(to):
+    layer = find_layer(world, to) if isinstance(to, str) else None
+    if layer:
+        name = layer.id
+        if layer.surface.endswith("wall"):
+            wall = layer.surface.split()[0]
+            nx, ny = WALLS[wall]
+            reach, along = LIMIT - WALL_GAP, max(-LIMIT, min(LIMIT, layer.u))
+            goal, heading = (nx * reach + abs(ny) * along, ny * reach + abs(nx) * along), COMPASS.index(wall) * 45.0
+        else:
+            goal = tuple(max(-LIMIT, min(LIMIT, c)) for c in (layer.u, layer.v))
+        path = world.find_path(goal)
+    elif isinstance(to, str) and wall_name(to):
         wall = wall_name(to)
         nx, ny = WALLS[wall]
         reach = LIMIT - WALL_GAP
         goal = (nx * reach if nx else world.origin[0], ny * reach if ny else world.origin[1])
         path, name, heading = world.find_path(goal), f"the {wall} wall", COMPASS.index(wall) * 45.0
+    elif isinstance(to, str) and corner_name(to):
+        corner = corner_name(to)
+        goal = corner_point(corner, LIMIT - WALL_GAP)
+        path, name, heading = world.find_path(goal), f"the {corner} corner", COMPASS.index(corner) * 45.0
     elif isinstance(to, str):
         item = find_item(world, to, "to")
         name = item.id
@@ -247,24 +270,25 @@ def conjure_object(world, type, at=None, facing=None, color=None, size=None, tar
     if spec.light and len(same) >= limit:
         raise ToolError(f"There can be at most {limit} {'spotlights' if kind == 'spotlight' else 'lamps and lanterns'}. "
                         f"Remove one first: {', '.join(i.id for i in same)}.")
+    notes = []
     item = Item("", kind, 0.0, 0.0, spec.w, spec.d, spec.h, heading=180.0, color=spec.color, lit=spec.light)
     if color is not None:
         item = replace(item, color=pick_color(color))
     if size is not None:
-        item = pick_size(item, size)
+        item = pick_size(item, size, notes)
     if kind == "spotlight":
         if facing is not None:
-            raise ToolError("A spotlight has no facing. Aim it with target, such as target=[0, 2].")
+            notes.append(NO_FACING)
         item = aim(world, item, at if at is not None else target if target is not None else list(world.pos), target)
     else:
         if target is not None:
-            raise ToolError("Only a spotlight has a target.")
-        item = place(world, item, at, facing)
+            notes.append(NO_TARGET)
+        item = place(world, item, at, facing, (), notes)
     phases_for = replace(item, id=world.new_id(kind))
     aside = step_aside(world, [item]) is not None
     world.begin(change_room(world, [phases_for], middle(item), lambda: world.put(phases_for)))
     return lambda: (f"Conjured {phases_for.id} ({world.name(item)}) {world.where(item)}."
-                    + (f" Stepped aside to {point(world.pos)} to make room." if aside else ""))
+                    + (f" Stepped aside to {point(world.pos)} to make room." if aside else "") + "".join(f" {n}" for n in notes))
 
 
 def modify_object(world, object, at=None, facing=None, color=None, size=None, target=None):
@@ -272,27 +296,27 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
     old = find_item(world, object, "object")
     if all(v is None for v in (at, facing, color, size, target)):
         raise ToolError("Say what to change: at, facing, color, size" + (" or target." if old.kind == "spotlight" else "."))
-    item = old
+    item, notes = old, []
     if color is not None:
         if old.kind == "block":
             raise ToolError("Test blocks can't be recoloured.")
         item = replace(item, color=pick_color(color))
     if size is not None:
-        item = pick_size(item, size)
+        item = pick_size(item, size, notes)
+    if target is not None and old.kind != "spotlight":
+        notes.append(NO_TARGET)
     kids = world.children(old.id)
     skip = {old.id, *(k.id for k in kids)}
     if old.kind == "spotlight":
         if facing is not None:
-            raise ToolError("A spotlight has no facing. Aim it with target, such as target=[0, 2].")
+            notes.append(NO_FACING)
         item = aim(world, item, at, target)
-    elif target is not None:
-        raise ToolError("Only a spotlight has a target.")
     elif at is not None:
-        item = place(world, item, at, facing, skip)
+        item = place(world, item, at, facing, skip, notes)
     elif facing is not None or size is not None:
-        if facing is not None:
-            if item.wall:
-                raise ToolError(f"A {label(item.kind)} always faces into the room. Leave out facing.")
+        if facing is not None and item.wall:
+            notes.append(f"A {label(item.kind)} always faces into the room, so facing was ignored.")
+        elif facing is not None:
             turned = heading_to(world, facing, item.pos, "facing")
             item = item if turned is None else replace(item, heading=turned)
         reason = problem(world, item, skip)
@@ -310,7 +334,7 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
             raise ToolError(f"{kid.id} stands on {old.id} and would no longer fit: {reason}. Move or remove it first.")
         moved_kids.append(kid)
     if item == old:
-        raise ToolError(f"{old.id} is already like that.")
+        raise ToolError(" ".join(notes) or f"{old.id} is already like that.")
     reshaped = replace(item, color=old.color) != old
     aside = step_aside(world, [item]) is not None
     world.begin(change_room(world, [item], middle(item), lambda: world.put(item, *moved_kids),
@@ -320,7 +344,7 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
         text = f"Changed {item.id}: {world.describe_item(item).split(': ', 1)[1].split('. ')[0].rstrip('.')}."
         if kids:
             text += f" {', '.join(k.id for k in kids)} moved with it."
-        return text + (f" Stepped aside to {point(world.pos)} to make room." if aside else "")
+        return text + (f" Stepped aside to {point(world.pos)} to make room." if aside else "") + "".join(f" {n}" for n in notes)
     return result
 
 
@@ -397,6 +421,161 @@ def sit_on(world, seat):
     return lambda: f"Sat down on {seat.id} at {point(world.pos)}, facing {facing_text(world.heading)}."
 
 
+def go_and_paint(world, surface, area, action):
+    """Phases for walking within reach of an area (u, v, w, h) of a surface, facing it, and painting."""
+    u, v, w, h = area
+    wall = surface.split()[0] if surface.endswith("wall") else None
+    nx, ny = WALLS[wall] if wall else (0, 0)
+
+    def along(p):
+        return p[0] if ny else p[1]
+
+    def rate(p):
+        """How far off to the side a spot is, or None if the surface is out of reach from there."""
+        if wall:
+            if HALF - p[0] * nx - p[1] * ny > PAINT_REACH + 1e-6:
+                return None
+            return round(max(0.0, abs(along(p) - u) - max(0.3, w / 2)), 1)
+        off = math.hypot(max(0, abs(p[0] - u) - w / 2), max(0, abs(p[1] - v) - h / 2))
+        return 0.0 if off <= PAINT_REACH + 1e-6 else None
+
+    path = []
+    if rate(world.origin) != 0.0:
+        cost, _ = world.reachable()
+        spots = [(off, steps, (i * CELL, j * CELL)) for (i, j), steps in cost.items()
+                 if (off := rate((i * CELL, j * CELL))) is not None]
+        if not spots:
+            near = [b.id for b in world.solids if not wall or HALF - b.x * nx - b.y * ny < 2]
+            raise ToolError(f"Can't get within 1 m of the {surface}: " + (f"{', '.join(near[:4])} in the way." if near else "there is no way through."))
+        path = world.find_path(min(spots)[2])
+    end = path[-1] if path else world.origin
+    if wall:
+        spot = min(max(along(end), u - w / 4), u + w / 4)
+        target = (nx * HALF + abs(ny) * spot, ny * HALF + abs(nx) * spot, min(max(v, 0.3), 3.2))
+        heading = bearing(end, target[:2])
+    else:
+        spot = (min(max(end[0], u - w / 4), u + w / 4), min(max(end[1], v - h / 4), v + h / 4))
+        close = math.dist(end, spot) < 0.5
+        a = math.radians(world.heading)
+        target = (end[0] + math.sin(a) * 0.8, end[1] + math.cos(a) * 0.8) if close else spot
+        heading = None if close else bearing(end, spot)
+        target = (*target, 0.0 if surface == "floor" else HEIGHT)
+    return walk(world, path, heading) + gesture(world, "conjure", target, action, 0.55, 1.9)
+
+
+def paint_surface(world, surface, color=None, pattern=None, colors=None, art=None, at=None, size=None, repeat=None, name=None):
+    """Add a layer of colour, a pattern or a vector drawing to a wall, the floor or the ceiling."""
+    surface = surface_name(surface)
+    full_w, full_h = surface_size(surface)
+    is_wall = surface.endswith("wall")
+    if len(world.paint) >= MAX_LAYERS:
+        raise ToolError(f"There are already {MAX_LAYERS} layers of paint. Remove some first.")
+    if art is not None and (pattern is not None or color is not None or colors is not None):
+        raise ToolError("Use art on its own: its colours go inside the drawing. Paint a background first as its own layer.")
+    if art is None and pattern is None and color is None:
+        raise ToolError('Say what to paint: color="cream", pattern="stripes" or art="<svg ...>...</svg>".')
+
+    kind, base, ratio, chosen, note = "color", "color", None, (), ""
+    if art is not None:
+        art, ratio, left_out = clean_svg(art)
+        kind, base = "art", "art"
+        if left_out:
+            note = f" Left out of the drawing: {', '.join(left_out)}."
+    elif pattern is not None:
+        kind = base = "pattern"
+        pattern = base = pattern_name(pattern)
+        given = [colors] if isinstance(colors, str) else colors if colors is not None else [color] if color is not None else []
+        usual = PATTERNS[pattern].colors
+        if not isinstance(given, (list, tuple)) or len(given) > len(usual):
+            raise ToolError(f"{pattern} takes {'one colour' if len(usual) == 1 else f'up to {len(usual)} colours'}, "
+                            f"such as colors={list(usual)}. The first is the background.")
+        chosen = tuple(pick_color(c) for c in given) + usual[len(given):]
+    else:
+        if colors is not None:
+            raise ToolError('colors goes with a pattern. For plain paint use color="cream".')
+        chosen = (pick_color(color),)
+    if name is not None:
+        base = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")[:30]
+        base = re.sub(r"_\d+$", "", base)
+        if not base or base.isdigit():
+            raise ToolError('name must be a word or two, such as "window".')
+
+    if repeat is not None:
+        if kind == "color":
+            raise ToolError("Plain paint doesn't repeat. Use repeat with a pattern or art.")
+        if not is_number(repeat) or not 0.05 <= repeat <= full_w:
+            raise ToolError("repeat is the width of one repeat in metres, from 0.05 to 10.")
+    step = float(repeat) if repeat is not None else PATTERNS[pattern].repeat if kind == "pattern" else 0.0
+
+    whole = at is None and size is None
+    if whole:
+        u, v, w, h = 0.0, HEIGHT / 2 if is_wall else 0.0, full_w, full_h
+    else:
+        if size is None:
+            if kind != "art" or step:
+                raise ToolError("Give a size too, as [width, height] in metres, or leave out at to cover the whole surface.")
+            size = min(1.0, full_h / ratio)
+        if is_number(size) and ratio and not step:
+            size = [size, size * ratio]
+        if not (isinstance(size, (list, tuple)) and len(size) == 2 and all(map(is_number, size))):
+            raise ToolError("size must be [width, height] in metres" + (", or just the width." if kind == "art" else "."))
+        w, h = map(float, size)
+        if not (0.02 <= w <= full_w + 1e-6 and 0.02 <= h <= full_h + 1e-6):
+            raise ToolError(f"size [{w:g}, {h:g}] doesn't fit the {surface}, which is {full_w:g} x {full_h:g} m.")
+        if at is None or isinstance(at, str) and as_name(at) in ("centre", "center", "middle"):
+            at = [0, HEIGHT / 2] if is_wall else [0, 0]
+        if is_wall:
+            if not (isinstance(at, (list, tuple)) and len(at) == 2 and all(map(is_number, at)) and abs(at[0]) <= HALF and 0 <= at[1] <= HEIGHT):
+                raise ToolError("On a wall, at is [position along the wall from -5 to 5, height from 0 to 4], for the middle of the painted area.")
+            u, v = map(float, at)
+        else:
+            u, v = as_point(at, "at")
+        whole = w >= full_w - 0.01 and h >= full_h - 0.01 and abs(u) < 0.01 and abs(v - (HEIGHT / 2 if is_wall else 0)) < 0.01
+        low, high = (0, HEIGHT) if is_wall else (-HALF, HALF)
+        if abs(u) + w / 2 > HALF + 0.005 or v - h / 2 < low - 0.005 or v + h / 2 > high + 0.005:
+            note += " Part of it goes past the edge and is cut off."
+
+    draft = Layer("", surface, kind, u, v, w, h, whole, chosen, pattern or "", step, art or "")
+    phases = go_and_paint(world, surface, (u, v, w, h), lambda: world.set_paint([*world.paint.values(), layer]))
+    layer = replace(draft, id=world.new_id(base))
+    world.begin(phases)
+    return lambda: f"Painted {layer.id}: {layer.describe()}.{note}"
+
+
+def remove_paint(world, layer=None, surface=None):
+    """Take off one layer of paint, or strip a whole surface back to the grid."""
+    if (layer is None) == (surface is None):
+        raise ToolError('Say which layer, such as layer="stripes_1", or which surface to strip, such as surface="north wall".')
+    known = f"Layers: {', '.join(world.paint) or 'none'}."
+    if layer is not None:
+        found = find_layer(world, layer) if isinstance(layer, str) else None
+        if found is None:
+            raise ToolError(f'There is no layer of paint called "{layer}". {known}')
+        gone, surface, area = [found], found.surface, (found.u, found.v, found.w, found.h)
+    else:
+        surface = surface_name(surface)
+        gone = [p for p in world.paint.values() if p.surface == surface]
+        if not gone:
+            raise ToolError(f"There is no paint on the {surface}. {known}")
+        area = (0.0, HEIGHT / 2 if surface.endswith("wall") else 0.0, *surface_size(surface))
+    ids = {p.id for p in gone}
+    world.begin(go_and_paint(world, surface, area, lambda: world.set_paint([p for p in world.paint.values() if p.id not in ids])))
+
+    def result():
+        left = [p.id for p in world.paint.values() if p.surface == surface]
+        return f"Removed {listed(sorted(ids))} from the {surface}. " + (f"Still there: {listed(left)}." if left else "It is back to the grid.")
+    return result
+
+
+def wait(world, seconds=3):
+    """Stay as it is for a while."""
+    if not is_number(seconds):
+        raise ToolError("seconds must be a number from 1 to 30.")
+    seconds = max(1.0, min(30.0, float(seconds)))
+    world.begin([("wait", seconds)])
+    return lambda: f"Waited {seconds:g} seconds."
+
+
 # ---- for testing by hand only -------------------------------------------------------
 
 
@@ -430,7 +609,8 @@ def reset(world):
     return lambda: "Room reset."
 
 
-TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object)}
+TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, paint_surface,
+                                    remove_paint, wait)}
 TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset)}
 
 

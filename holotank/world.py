@@ -183,6 +183,8 @@ class World:
         self.queue = []            # phases of the current action, see step()
         self.items = {}
         self.counts = {}
+        self.paint = {}            # layers of paint by id, the bottom one first
+        self.paint_version = getattr(self, "paint_version", 0) + 1
         self.last_action = "none"
         self.changed()
 
@@ -213,6 +215,11 @@ class World:
     def drop(self, item_id):
         self.items.pop(item_id, None)
         self.changed()
+
+    def set_paint(self, layers):
+        self.paint = {layer.id: layer for layer in layers}
+        self.paint_version += 1
+        self.version += 1
 
     def children(self, item_id):
         return [i for i in self.items.values() if i.on == item_id]
@@ -458,8 +465,15 @@ class World:
         lines = [
             "ROOM 10 x 10 m, 4 m high. x: west -5 to east 5. y: south -5 to north 5.",
             f"YOU {seat}at {point(self.pos)}, facing {facing(self.heading)}.",
-            f"WALLS {', '.join(walls)}. {'Hanging: ' + ', '.join(hung) if hung else 'All bare'}.",
+            f"WALLS {', '.join(walls)}. "
+            f"{'Hanging: ' + ', '.join(hung) if hung else 'Nothing hanging' if self.paint else 'All bare'}.",
         ]
+        if self.paint:
+            lines.append("PAINT, bottom layer first. Unpainted surfaces show the holodeck grid.")
+            layers = list(self.paint.values())
+            for i, layer in enumerate(layers):
+                over = next((other.id for other in layers[i + 1:] if other.covers(layer)), None)
+                lines.append(f"- {layer.id}: {layer.describe()}{f', hidden under {over}' if over else ''}.")
         if not self.items:
             lines.append("OBJECTS none.")
         else:
@@ -479,15 +493,18 @@ class World:
         return {"x": round(self.x, 4), "y": round(self.y, 4), "heading": round(self.heading, 2),
                 "sit": round(self.sit, 3), "seat": round(seat_height(seat), 3) if seat else 0.38, "gesture": self.gesture}
 
-    def snapshot(self):
+    def snapshot(self, paint=True):
+        """Everything the browser shows. Drawings can be long, so paint is left out when it hasn't changed."""
         objects = [asdict(i) | {"rgb": COLORS.get(i.color, i.color), "seat": seat_height(i), "light": i.spec.light}
                    for i in self.items.values()]
-        return {"type": "state", "robot": self.pose(), "map": self.describe(), "objects": objects}
+        state = {"type": "state", "robot": self.pose(), "map": self.describe(), "objects": objects}
+        return state | {"paint": [layer.picture() for layer in self.paint.values()]} if paint else state
 
     # ---- saving --------------------------------------------------------------
 
     def to_dict(self):
         return {"version": 1, "items": [asdict(i) for i in self.items.values()], "counts": self.counts,
+                "paint": [asdict(layer) for layer in self.paint.values()],
                 "robot": {"x": self.x, "y": self.y, "heading": self.heading, "sitting": self.sitting,
                           "stand": list(self.stand)},
                 "last_action": self.last_action}
@@ -506,6 +523,12 @@ class World:
         for item in world.items.values():
             if item.on and item.on not in world.items:
                 raise ValueError(f"{item.id} stands on something missing")
+        from .paint import SURFACES, Layer
+        layers = [Layer(**{**fields, "colors": tuple(fields["colors"])}) for fields in data.get("paint", [])]
+        if any(layer.surface not in SURFACES or not all(map(math.isfinite, (layer.u, layer.v, layer.w, layer.h, layer.repeat)))
+               for layer in layers):
+            raise ValueError("bad paint")
+        world.set_paint(layers)
         world.counts = {str(k): int(v) for k, v in data["counts"].items()}
         robot = data["robot"]
         world.x, world.y, world.heading = float(robot["x"]), float(robot["y"]), float(robot["heading"])

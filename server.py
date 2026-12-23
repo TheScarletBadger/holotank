@@ -12,6 +12,9 @@ from pathlib import Path
 from aiohttp import WSMsgType, web
 
 from holotank import tools
+from holotank.connections import ConnectionProblem
+from holotank.mind import SHOWN, Mind
+from holotank.settings import KINDS, SettingsError, clean_address
 from holotank.world import ToolError, World
 
 WEB = Path(__file__).parent / "web"
@@ -25,6 +28,7 @@ class Session:
         self.save_file = Path(save_file)
         self.world = self.load()
         self.clients = set()
+        self.shown_paint = self.world.paint_version
         self.lock = asyncio.Lock()  # one command at a time; later ones wait their turn
 
     def load(self):
@@ -51,6 +55,12 @@ class Session:
         except OSError as error:
             log.error("Could not save the room: %s", error)
 
+    def picture(self):
+        """The state to send out, with the paint only if it has changed since last time."""
+        changed = self.shown_paint != self.world.paint_version
+        self.shown_paint = self.world.paint_version
+        return self.world.snapshot(paint=changed)
+
     async def broadcast(self, message):
         for ws in list(self.clients):
             try:
@@ -60,11 +70,12 @@ class Session:
 
     async def run(self, name, args):
         async with self.lock:
-            log.info("> %s %s", name, args)
+            log.info("> %s %s", name, {k: v if len(str(v)) < 200 else f"{str(v)[:200]}..." for k, v in args.items()}
+                     if isinstance(args, dict) else args)
             world, loop = self.world, asyncio.get_running_loop()
             try:
                 finish = tools.start(world, name, args)
-                await self.broadcast(world.snapshot())
+                await self.broadcast(self.picture())
                 last, ticks, shown = loop.time(), 0, world.version
                 while world.moving:
                     await asyncio.sleep(TICK)
@@ -76,7 +87,7 @@ class Session:
                     ticks += 1
                     whole = ticks % 8 == 0 or world.version != shown
                     shown = world.version
-                    await self.broadcast(world.snapshot() if whole else {"type": "pose", "robot": world.pose()})
+                    await self.broadcast(self.picture() if whole else {"type": "pose", "robot": world.pose()})
                 ok, message = True, finish()
             except ToolError as error:
                 ok, message = False, f"Error: {error}"
@@ -89,11 +100,12 @@ class Session:
                 world.last_action = f"{name}: {message}"
             log.info("  %s", message)
             self.save()
-            await self.broadcast(world.snapshot())
+            await self.broadcast(self.picture())
             return {"ok": ok, "message": message, "map": world.describe()}
 
 
 SESSION = web.AppKey("session", Session)
+MIND = web.AppKey("mind", Mind)
 
 
 @web.middleware
@@ -109,19 +121,26 @@ async def local_only(request, handler):
     return response
 
 
+async def read(request):
+    try:
+        body = await request.json()
+        if isinstance(body, dict):
+            return body
+    except ValueError:
+        pass
+    raise web.HTTPBadRequest(text=json.dumps({"ok": False, "message": "Error: send a JSON object."}), content_type="application/json")
+
+
 async def command(request):
     """Body is {"text": "move(to=[1, 2])"} or {"tool": "move", "args": {"to": [1, 2]}}."""
     session = request.app[SESSION]
-    try:
-        body = await request.json()
-        if not isinstance(body, dict):
-            raise ValueError
-    except ValueError:
-        return web.json_response({"ok": False, "message": "Error: send a JSON object."}, status=400)
+    body = await read(request)
     try:
         name, args = tools.parse(str(body["text"])) if "text" in body else (str(body.get("tool")), body.get("args", {}))
     except ToolError as error:
         return web.json_response({"ok": False, "message": f"Error: {error}", "map": session.world.describe()})
+    if name == "reset" and not args:
+        return web.json_response(await asyncio.shield(request.app[MIND].reset()))
     # Shielded so closing the browser halfway through a walk doesn't freeze the robot mid-step.
     return web.json_response(await asyncio.shield(session.run(name, args)))
 
@@ -130,11 +149,54 @@ async def state(request):
     return web.json_response({"app": "holotank", **request.app[SESSION].world.snapshot()})
 
 
+async def settings(request):
+    """GET the settings, or POST changes to them."""
+    mind = request.app[MIND]
+    if request.method == "POST":
+        try:
+            mind.settings.change(await read(request))
+        except (SettingsError, AttributeError, TypeError) as error:
+            message = str(error) if isinstance(error, SettingsError) else "Those settings could not be read."
+            return web.json_response({"ok": False, "message": message}, status=400)
+        except OSError as error:
+            return web.json_response({"ok": False, "message": f"Could not save the settings: {error}"}, status=500)
+        mind.apply()
+        await mind.session.broadcast(mind.status())
+    return web.json_response({"ok": True, **mind.settings.public()})
+
+
+async def models(request):
+    """The models on a server that may not be saved in the settings yet. Body: {"kind", "address", "key"}."""
+    mind, body = request.app[MIND], await read(request)
+    try:
+        kind = body.get("kind")
+        if kind not in KINDS:
+            raise SettingsError("Choose a connection type.")
+        address, saved = clean_address(body.get("address", ""), kind), mind.settings.data["servers"][kind]
+        key = body.get("key") or (saved["key"] if saved["address"] == address else "")
+        found = await mind.connect(kind, {"address": address, "model": "", "key": key}).models()
+    except (SettingsError, ConnectionProblem) as error:
+        return web.json_response({"ok": False, "message": str(error)})
+    return web.json_response({"ok": True, "address": address, "models": found})
+
+
+async def run_mind(request):
+    """Body is {"run": true} to set the robot going or {"run": false} to pause it."""
+    mind = request.app[MIND]
+    if (await read(request)).get("run"):
+        mind.start()
+    else:
+        await mind.pause()
+    return web.json_response({"ok": True, **mind.status()})
+
+
 async def socket(request):
-    session = request.app[SESSION]
+    session, mind = request.app[SESSION], request.app[MIND]
     ws = web.WebSocketResponse(heartbeat=20)
     await ws.prepare(request)
     await ws.send_json(session.world.snapshot())
+    await ws.send_json({"type": "log", "whole": True, "entries": list(mind.journal.entries)[-SHOWN:]})
+    await ws.send_json(mind.status())
     session.clients.add(ws)
     log.info("Browser connected")
     try:
@@ -154,8 +216,14 @@ async def index(_):
 def make_app(save_file=SAVE):
     app = web.Application(middlewares=[local_only])
     app[SESSION] = Session(save_file)
-    app.add_routes([web.get("/", index), web.get("/ws", socket), web.get("/api/state", state),
-                    web.post("/api/command", command), web.static("/", WEB)])
+    app[MIND] = Mind(app[SESSION], Path(save_file).parent)
+    app.add_routes([web.get("/", index), web.get("/ws", socket), web.get("/api/state", state), web.post("/api/command", command),
+                    web.get("/api/settings", settings), web.post("/api/settings", settings), web.post("/api/models", models),
+                    web.post("/api/mind", run_mind), web.static("/", WEB)])
+
+    async def stop_thinking(app):
+        await app[MIND].close()
+    app.on_shutdown.append(stop_thinking)
     return app
 
 
@@ -188,7 +256,8 @@ def main():
     parser.add_argument("--no-browser", action="store_true")
     parser.add_argument("--save", type=Path, default=SAVE, help="where the room is kept")
     options = parser.parse_args()
-    logging.basicConfig(level=logging.INFO, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
+    logging.basicConfig(level=logging.WARNING, format="%(asctime)s  %(message)s", datefmt="%H:%M:%S")
+    log.setLevel(logging.INFO)      # other packages only speak up when something is wrong
     url = f"http://127.0.0.1:{options.port}"
     if already_running(url):
         print("Holotank is already running. Opening it in your browser.")

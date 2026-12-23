@@ -16,19 +16,50 @@
 <body>
 <main id="view"><p id="notice" hidden></p></main>
 <aside>
-  <header><h1>Holotank</h1><span id="status">Connecting</span></header>
-  <h2>World map</h2>
-  <pre id="map"></pre>
-  <h2>Commands</h2>
-  <div id="log" role="log"></div>
-  <form id="form">
-    <input id="command" aria-label="Command" autocomplete="off" spellcheck="false" placeholder="move(to=[3, -2])">
-    <button>Run</button>
-  </form>
-  <p class="hint">Try <code>move(to="north wall")</code>, <code>conjure_object(type="sofa", at="north wall")</code>,
-    <code>use_object(object="sofa_1")</code>, <code>modify_object(object="sofa_1", color="red")</code>,
-    <code>remove_object(object="sofa_1")</code> or <code>reset()</code> to empty the room.</p>
+  <header><h1>Holotank</h1><span id="status">Connecting</span>
+    <button type="button" id="open-settings" class="icon-button" aria-label="Settings" title="Settings">
+      <svg viewBox="0 0 24 24" width="18" height="18" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+        <circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/><circle cx="12" cy="12" r="6.8"/></svg>
+    </button></header>
+  <div class="controls"><button type="button" id="run">Start</button>
+    <div><div id="state" aria-live="polite">Paused</div><div id="model-name"></div></div></div>
+  <div id="plan" hidden><span>Current plan</span><p id="plan-text"></p></div>
+  <div id="journal" role="log" aria-label="The robot's plans and actions" tabindex="0"></div>
+  <p id="quiet">Nothing yet. Press Start and the robot's plans and actions appear here.</p>
+  <details id="developer">
+    <summary>Developer</summary>
+    <h2>World map</h2>
+    <pre id="map"></pre>
+    <h2>Commands</h2>
+    <div id="log" role="log"></div>
+    <form id="form">
+      <input id="command" aria-label="Command" autocomplete="off" spellcheck="false" placeholder="move(to=[3, -2])">
+      <button>Run</button>
+    </form>
+    <p class="hint">Try <code>move(to="north wall")</code>, <code>conjure_object(type="sofa", at="north wall")</code>,
+      <code>use_object(object="sofa_1")</code>, <code>paint_surface(surface="north wall", pattern="damask")</code>
+      or <code>reset()</code> to empty the room.</p>
+  </details>
 </aside>
+<dialog id="settings" aria-labelledby="settings-title">
+  <form id="settings-form">
+    <h2 id="settings-title">Settings</h2>
+    <label>Connection <select name="kind"></select></label>
+    <label>Address <input name="address" autocomplete="off" spellcheck="false" placeholder="192.168.1.6:1234"></label>
+    <label id="key-row">API key <input name="key" type="password" autocomplete="off"></label>
+    <div class="field"><label for="model-select">Model</label>
+      <div class="pair"><select name="model" id="model-select"></select><button type="button" id="refresh" class="quiet-button">Refresh</button></div></div>
+    <label>Context length <input name="context" type="number" step="1" required>
+      <small><span id="context-hint"></span> <span id="context-limit"></span></small></label>
+    <label id="gpu-row"><span class="split">GPU offload <output id="gpu-value"></output></span>
+      <input name="gpu" type="range" min="0" max="100" step="5"><small id="gpu-hint"></small></label>
+    <label><span class="split">Temperature <output id="temperature-value"></output></span>
+      <input name="temperature" type="range" min="0" max="2" step="0.05"><small>Higher makes its choices more varied and less predictable.</small></label>
+    <p id="settings-message" role="status"></p>
+    <div class="buttons"><button>Apply</button><button type="button" id="close-settings" class="quiet-button">Cancel</button></div>
+    <div class="danger"><button type="button" id="reset" class="quiet-button">Reset room</button><small id="reset-hint"></small></div>
+  </form>
+</dialog>
 <script>
   setTimeout(() => {
     if (window.holotank) return;

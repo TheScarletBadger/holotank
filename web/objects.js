@@ -328,6 +328,16 @@ function artwork(o) {
   return c;
 }
 
+/** A soft dark patch, invisible on the black floor, that grounds furniture on paint and rugs. */
+const shade = (() => {
+  const c = Object.assign(document.createElement('canvas'), { width: 128, height: 128 }), g = c.getContext('2d');
+  g.filter = 'blur(9px)';
+  g.fillStyle = '#000';
+  g.fillRect(24, 24, 80, 80);
+  return new THREE.CanvasTexture(c);
+})();
+const patch = new THREE.PlaneGeometry(1.6, 1.6).rotateX(-Math.PI / 2);  // the dark part is 80/128 of it, one unit wide
+
 /** One object on show, including how it appears, glides when moved, and dissolves. */
 class Thing extends THREE.Group {
   constructor(o, appear) {
@@ -342,6 +352,13 @@ class Thing extends THREE.Group {
     this.set(o);
     this.settle();
     this.traverse(m => { if (m.isMesh) (this.parts ??= []).push(m); });
+    if (!o.on && !o.wall && o.h > 0.05) {
+      this.shadow = new THREE.Mesh(patch, new THREE.MeshBasicMaterial({ map: shade, transparent: true, depthWrite: false }));
+      this.shadow.scale.set(o.w, 1, o.d);
+      this.shadow.position.y = 0.014;
+      this.shadow.renderOrder = 1;
+      this.add(this.shadow);
+    }
     if (appear) this.addWires();
   }
 
@@ -396,12 +413,14 @@ class Thing extends THREE.Group {
       if (vanishes) material.visible = this.level > 0.05;
     }
     this.kit.tick?.();
+    if (this.shadow) this.shadow.material.opacity = 0.42 * this.shown;
   }
 
   get gone() { return this.leaving && this.shown <= 0; }
 
   dispose() {
     this.dropWires();
+    this.shadow?.material.dispose();
     for (const m of this.parts) {
       m.geometry.dispose();
       m.material.map?.dispose();

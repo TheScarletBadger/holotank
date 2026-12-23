@@ -26,7 +26,7 @@ def test_room_survives_a_restart(tmp_path):
             assert (await ws.receive_json())["objects"] == []
             assert (await send(client, 'conjure_object(type="lantern", at=[1, 1])'))["ok"]
             seen = [json.loads((await ws.receive()).data) for _ in range(30)]
-            assert any(m["robot"]["gesture"] for m in seen)
+            assert any(m["robot"]["gesture"] for m in seen if "robot" in m)
         assert not (await send(client, 'use_object(object="sofa_1")'))["ok"]
 
     async def second(client):
@@ -47,3 +47,24 @@ def test_unreadable_save_is_kept(tmp_path):
     with_server(save, steps)
     assert [f.read_text() for f in tmp_path.glob("room-unreadable-*.json")] == ["{ not json"]
     assert json.loads(save.read_text())["robot"]["heading"] == 90
+
+
+def test_paint_is_sent_only_when_it_changes(tmp_path):
+    save = tmp_path / "room.json"
+
+    async def steps(client):
+        async with client.ws_connect("/ws") as ws:
+            assert (await ws.receive_json())["paint"] == []
+            assert (await send(client, 'paint_surface(surface="floor", color="navy")'))["ok"]
+            assert (await send(client, 'move(face="east")'))["ok"]
+            seen = []
+            while not seen or "Turned" not in seen[-1].get("map", "") and "LAST ACTION move" not in seen[-1].get("map", ""):
+                seen.append(await ws.receive_json(timeout=5))
+            assert [[p["id"] for p in m["paint"]] for m in seen if "paint" in m] == [["color_1"]]
+
+    async def restarted(client):
+        async with client.ws_connect("/ws") as ws:
+            return (await ws.receive_json())["paint"]
+
+    with_server(save, steps)
+    assert [p["surface"] for p in with_server(save, restarted)] == ["floor"]

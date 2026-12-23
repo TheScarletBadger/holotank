@@ -1,10 +1,10 @@
 # Holotank
 
-A 3D holodeck-style room where a robot avatar, eventually driven by a local LLM, can move around,
-conjure objects, paint surfaces and sculpt.
+A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves around, conjures objects and paints
+surfaces as it likes. Sculpting comes next.
 
 **Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
-lighting, saving, and the text world map. The model is not connected yet; commands are typed by hand.
+painting, lighting, saving, the text world map, and a model that decides what to do.
 
 ## Running it
 
@@ -14,20 +14,49 @@ opens in your browser. Closing the terminal stops the server.
 First-time setup: `pip install -r requirements.txt`, then `powershell -ExecutionPolicy Bypass -File tools/make_shortcut.ps1`
 for the desktop icon. The page loads Three.js from a CDN, so it needs an internet connection.
 
+## The robot's mind
+
+Open the settings (gear icon), choose the connection, address and model, and press **Apply**. Then press **Start**.
+The robot is paused whenever Holotank opens.
+
+| Connection | Context length | GPU offload |
+|---|---|---|
+| LM Studio | Set from here, reloads the model | Set from here, reloads the model |
+| Ollama | Set from here | Set from here. At 100% Ollama decides by itself |
+| Other (OpenAI-compatible) | Enter what the server uses | Not available |
+
+The robot lives in plans. First it takes stock: it looks at its situation and the room, and settles on something it wants, in
+broad strokes. That appears in the thought bubble and stays pinned at the top of the panel. Then it reasons and acts through
+the tools below, turn by turn, until it calls `finish_plan`. After 8 turns it takes stock anyway, and may carry on with the
+same aim. If a step fails, the reason goes back to the model and it thinks again. The panel on the right logs every plan with
+its actions underneath; click a plan or an action to read the reasoning behind it. The log is also the robot's memory: when it outgrows the context length, the
+oldest part fades. **Reset room** in the settings empties the room and that memory, but keeps the old log on screen.
+
+What the model is told is at the top of `holotank/mind.py`. Nothing there gives it a personality or a task.
+
+For LM Studio on another PC, turn on "Serve on Local Network" in its server settings.
+
 ## Commands
+
+These are the model's tools. To run them by hand, open **Developer** at the bottom of the panel.
 
 Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east and y south to north.
 
 | Command | Effect |
 |---|---|
 | `move(to=[3, -2])` | Walk to a point |
-| `move(to="north wall")`, `move(to="sofa_1")` | Walk up to a wall or object and face it |
+| `move(to="north wall")`, `move(to="north-east corner")`, `move(to="sofa_1")` | Walk up to a wall, corner or object and face it |
 | `move(to=[3, -2], face="east")`, `move(face="south")` | Face a direction, wall, object or point |
 | `conjure_object(type="sofa", at="north wall")` | Make an object. Optional: `facing`, `color`, `size` |
 | `conjure_object(type="spotlight", at=[0, 4], target=[0, 2])` | A beam from the ceiling to the floor |
 | `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size` or a spotlight's `target` |
 | `remove_object(object="sofa_1")` | Make it disappear |
 | `use_object(object="sofa_1")` | Sit on a seat, or switch a light on or off |
+| `paint_surface(surface="north wall", color="cream")` | Plain paint |
+| `paint_surface(surface="floor", pattern="brick", colors=["red", "cream"])` | A pattern. `colors` is optional, background first |
+| `paint_surface(surface="north wall", art="<svg ...>...</svg>", at=[2, 1.5], size=[1, 1])` | A vector drawing |
+| `remove_paint(layer="window_1")`, `remove_paint(surface="north wall")` | Take off one layer, or strip back to the grid |
+| `wait(seconds=5)` | Do nothing for a while |
 | `reset()` | Empty the room |
 | `test_block(at=[2, 2], size=[1, 1, 1])`, `clear_test_blocks()` | Testing only: temporary obstacles |
 
@@ -41,7 +70,20 @@ as you look at the object's front.
 **Sizes:** `"small"`, `"medium"`, `"large"`, or metres: `[width, depth, height]`, `[width, depth]` for rugs,
 `[width, height]` for things on walls, and the beam width for spotlights.
 
-The room is saved to `data/room.json` after every command and restored when the server starts.
+Something that doesn't quite fit goes to the nearest spot that works, up to 1 m away, and sizes are kept within what the type
+allows. The reply says what changed.
+
+**Painting:** surfaces are the four walls, `"floor"` and `"ceiling"`, and layers stack in the order they are painted.
+Patterns: stripes, checks, polka_dots, damask, floral, wood_panelling, brick, tiles, floorboards, herringbone.
+
+- `at` is the middle of the painted area: `[position along the wall, height]`, or `[x, y]` on the floor and ceiling. Leave
+  out `at` and `size` to cover the whole surface.
+- `repeat` is the width of one repeat in metres. It works for patterns, and turns a drawing into wallpaper.
+- `name="window"` names the layer `window_1`, which then works in `move(to="window_1")` and `at="under window_1"`.
+- Drawings are cut down to shapes, gradients and text. Scripts, pictures and links are left out.
+
+The room is saved to `data/room.json` after every command and restored when the server starts. The settings are in
+`data/settings.json` and the log in `data/log.jsonl`.
 
 Programs can send the same commands to `POST /api/command` as
 `{"tool": "move", "args": {"to": [3, -2]}}`; the reply arrives when the robot has finished.
@@ -51,7 +93,11 @@ Programs can send the same commands to `POST /api/command` as
 - `holotank/world.py`: world state, pathfinding, movement and the text map
 - `holotank/catalogue.py`: object types, sizes and colours
 - `holotank/placement.py`: working out where objects go and whether they fit
+- `holotank/paint.py`: paint layers, patterns and checking drawings
 - `holotank/tools.py`: the commands
+- `holotank/mind.py`: the robot's turns, memory and instructions
+- `holotank/connections.py`: LM Studio, Ollama and OpenAI-compatible servers
+- `holotank/settings.py`: connection and model settings
 - `server.py`: web server
-- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`)
+- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `mind.js`)
 - `tests/`: run with `python -m pytest`

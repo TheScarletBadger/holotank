@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { Bubble, showLog, showMind } from '/mind.js';
 import { Objects } from '/objects.js';
 import { Room } from '/room.js';
 import { Robot } from '/robot.js';
@@ -35,6 +36,7 @@ controls.maxPolarAngle = Math.PI * 0.495;
 
 const room = new Room(), robot = new Robot(), objects = new Objects(room);
 scene.add(room, robot, objects);
+const bubble = new Bubble(robot, $('view'));
 
 new ResizeObserver(() => {
   const { clientWidth: w, clientHeight: h } = $('view');
@@ -53,8 +55,9 @@ renderer.setAnimationLoop(now => {
   controls.update();
   room.update(camera, robot.position, dt);
   renderer.render(scene, camera);
+  bubble.update(camera);
 });
-window.holotank = { robot, objects, camera, controls, scene, renderer };  // for poking at from the browser console
+window.holotank = { room, robot, objects, camera, controls, scene, renderer };  // for poking at from the browser console
 
 // ---- server ----
 let restored = false;  // the first picture shows the room as it is; later changes are animated
@@ -64,9 +67,15 @@ function connect() {
   ws.onopen = () => { $('status').textContent = 'Connected'; };
   ws.onmessage = event => {
     const message = JSON.parse(event.data);
+    if (message.type === 'log') return showLog(message);
+    if (message.type === 'mind') {
+      showMind(message);
+      return bubble.show(message);
+    }
     robot.setPose(message.robot);
     if (message.type === 'state') {
       objects.sync(message.objects, restored);
+      if (message.paint) room.setPaint(message.paint, restored);
       restored = true;
       $('map').textContent = message.map;
     }

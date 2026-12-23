@@ -9,11 +9,12 @@ from .world import COMPASS, HALF, HEIGHT, RADIUS, WALLS, ToolError, bearing, poi
 TOUCH = 0.02       # gap left between furniture and a wall
 BESIDE = 0.1       # gap between neighbours
 TUCKED = 0.05      # gap between a chair and its table
+NUDGE = 1.0        # how far from the chosen spot something may end up when it doesn't quite fit
 LEGROOM = 0.75     # gap in front of a sofa, so the robot can get in
 CORNERS = {"north-east": ("north", "east"), "north-west": ("north", "west"),
            "south-east": ("south", "east"), "south-west": ("south", "west")}
 SIDES = {"left of": (1, 0), "right of": (-1, 0), "in front of": (0, 1), "behind": (0, -1)}  # in the object's own (u, v)
-RELATION = re.compile(r"(?:to the |on the |directly |just |right )?(on top of|on|under|above|over|left of|right of|"
+RELATION = re.compile(r"(?:to the |on the |directly |just |right )?(on top of|on|under|underneath|below|beneath|above|over|left of|right of|"
                       r"in front of|behind|next to|beside|near|by|against|at) (?:the )?(.+)")
 NEARBY = sorted(((i, j) for i in range(-30, 31) for j in range(-30, 31) if i * i + j * j <= 900),
                 key=lambda c: c[0] ** 2 + c[1] ** 2)
@@ -47,6 +48,11 @@ def corner_name(value):
     return match and f"{match[1]}-{match[2]}"
 
 
+def corner_point(corner, reach):
+    (_, ny), (nx, _) = (WALLS[w] for w in CORNERS[corner])
+    return nx * reach, ny * reach
+
+
 def as_kind(value):
     name = re.sub(r"[\s-]+", "_", str(value).strip().lower())
     return ALIASES.get(name, name)
@@ -68,17 +74,27 @@ def find_item(world, value, name):
     raise ToolError(f'{name}: there is nothing called "{value}". Objects in the room: {", ".join(world.items) or "none"}.')
 
 
+def find_layer(world, value):
+    """A layer of paint by id, or by name when there is only one like it. None if there isn't one."""
+    key = re.sub(r"[\s-]+", "_", as_name(value).removeprefix("the "))
+    alike = [layer for layer in world.paint.values() if re.sub(r"_\d+$", "", layer.id) == key]
+    return world.paint.get(key) or (alike[0] if len(alike) == 1 and key not in world.items else None)
+
+
 def heading_to(world, face, origin, name="face"):
     """The heading meant by a direction, wall, object, point or number of degrees. None if it is right here."""
     if is_number(face):
         return float(face) % 360
     if isinstance(face, str):
-        direction = as_name(face).replace(" ", "-").replace("_", "-")
+        direction = re.sub(r"^(north|south)[ _-]?(east|west)$", r"\1-\2", as_name(face))
         if direction in COMPASS:
             return COMPASS.index(direction) * 45.0
         wall = wall_name(face)
         if wall:
             return COMPASS.index(wall) * 45.0
+        corner = corner_name(face)
+        if corner:
+            return bearing(origin, corner_point(corner, HALF))
         target = find_item(world, face, name).pos
     else:
         target = as_point(face, name)
@@ -177,6 +193,21 @@ def beside(item, ref, side):
     return [option(s) for s in SLIDE if abs(s) <= span]
 
 
+def near_paint(item, layer, relation):
+    """Options for standing under, or hanging or standing next to, something painted on a wall."""
+    if not layer.surface.endswith("wall"):
+        raise ToolError(f"{layer.id} is on the {layer.surface}. Use [x, y] instead.")
+    wall = layer.surface.split()[0]
+    if relation in ("next to", "beside", "left of", "right of"):
+        aside = layer.w / 2 + item.w / 2 + BESIDE
+        left = -1 if wall in ("north", "west") else 1   # which way is left, looking at the wall
+        sides = {"left of": [left], "right of": [-left]}.get(relation, [left, -left])
+        return [against_wall(item, wall, layer.u + side * aside)[0] for side in sides]
+    if item.spec.wall:
+        raise ToolError(f'Hang it next to {layer.id} instead, with at="next to {layer.id}".')
+    return against_wall(item, wall, layer.u)
+
+
 def options_for(world, item, at):
     """Turn `at` into a list of (position given heading, usual heading, other fields), best first."""
     spec = item.spec
@@ -226,6 +257,11 @@ def options_for(world, item, at):
                         '"on table_1", "under table_1", "above sofa_1", or "left of", "right of", "in front of", '
                         '"behind" or "next to" an object.')
 
+    if relation in ("underneath", "below", "beneath"):
+        relation = "under"
+    layer = find_layer(world, text)
+    if layer:
+        return near_paint(item, layer, relation)
     ref = find_item(world, text, "at")
     if ref.id == item.id or ref.on == item.id:
         raise ToolError(f"at: {item.id} can't be placed relative to itself or to something standing on it.")
@@ -260,14 +296,16 @@ def options_for(world, item, at):
     return [o for group in zip(*(r + [None] * (max(map(len, rows)) - len(r)) for r in rows)) for o in group if o]
 
 
-def place(world, item, at, facing, skip=()):
-    """Settle where an item goes. Returns the placed Item, or raises ToolError saying why it won't fit."""
+def place(world, item, at, facing, skip, notes):
+    """Settle where an item goes. Returns the placed Item, or raises ToolError saying why it won't fit.
+    A spot that nearly works is swapped for the nearest one that does, and `notes` says so."""
     first = None
+    if facing is not None and item.spec.wall:
+        notes.append(f"A {label(item.kind)} always faces into the room, so facing was ignored.")
+        facing = None
     for position, usual, extra in options_for(world, item, at):
         heading = usual
         if facing is not None:
-            if item.spec.wall:
-                raise ToolError(f"A {label(item.kind)} always faces into the room. Leave out facing.")
             turned = heading_to(world, facing, position(usual), "facing")
             heading = usual if turned is None else turned
         x, y = position(heading)
@@ -278,5 +316,8 @@ def place(world, item, at, facing, skip=()):
         first = first or (placed, reason)
     placed, reason = first
     better = nearest_fit(world, placed, skip)
+    if better and math.dist(better.pos, placed.pos) <= NUDGE + 1e-6:
+        notes.append(f"Placed it {math.dist(better.pos, placed.pos):.1f} m from {point(placed.pos)}, because {reason} there.")
+        return better
     hint = f" The nearest spot that works is {point(better.pos)}." if better else " There is no free spot near there."
     raise ToolError(f"It doesn't fit: {reason}." + (hint if not placed.on else ""))

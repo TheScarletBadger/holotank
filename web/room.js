@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { PaintedSurface } from '/paint.js';
 
 // Room metres to three.js: x stays x, y (north) becomes -z, height is y.
 export const HALF = 5, HEIGHT = 4;
@@ -27,6 +28,10 @@ const fragmentShader = `
   uniform vec3 spotAim[${MAX_SPOTS}];
   uniform vec3 spotColour[${MAX_SPOTS}];
   uniform vec2 spotEdge[${MAX_SPOTS}];
+  uniform sampler2D paintOld, paintNew;
+  uniform vec2 paintSize;
+  uniform vec4 paintArea;
+  uniform float paintStep;
   varying vec2 vMetres;
   varying vec3 vWorld;
 
@@ -68,7 +73,36 @@ const fragmentShader = `
       pool += spotColour[i] * 0.42 * inside * max(-dot(inward, normalize(from + vec3(0.0, -0.0001, 0.0))), 0.0);
     }
     colour += pool;
-    float alpha = mix(1.0, line * 0.16, open);
+
+    // Paint covers the grid. It is visible in the dim room and brighter under lamps.
+    vec2 at = vMetres / paintSize + 0.5;
+    vec4 paint = texture2D(paintNew, at);
+    vec3 outline = vec3(0.0);
+    if (paintStep < 1.0) {
+      // Blue outlines spread from the middle of the painted area, then colour floods in behind them.
+      vec4 old = texture2D(paintOld, at);
+      vec2 from = (vMetres - paintArea.xy) / max(paintArea.zw, vec2(0.001));
+      float reach = length(from) / 1.4143, inArea = step(max(abs(from.x), abs(from.y)), 1.003);
+      vec2 t = max(1.6 / vec2(textureSize(paintNew, 0)), fwidth(at) * 0.9);
+      vec4 dx = texture2D(paintNew, at + vec2(t.x, 0.0)) - texture2D(paintNew, at - vec2(t.x, 0.0));
+      vec4 dy = texture2D(paintNew, at + vec2(0.0, t.y)) - texture2D(paintNew, at - vec2(0.0, t.y));
+      float edge = smoothstep(0.08, 0.4, length(dx) + length(dy));
+      vec2 rim = (1.0 - abs(from)) * paintArea.zw;
+      edge = max(edge, 1.0 - smoothstep(0.0, 0.03, min(rim.x, rim.y)));
+      float drawn = paintStep / 0.45 * 1.1, flooded = (paintStep - 0.35) / 0.6 * 1.1;
+      float shown = 1.0 - smoothstep(flooded - 0.06, flooded, reach);
+      float traced = (1.0 - smoothstep(drawn - 0.05, drawn, reach)) * inArea;
+      paint = mix(old, paint, mix(1.0, shown, inArea));
+      outline = vec3(0.15, 0.6, 1.0) * traced * edge * (1.0 - shown) * 1.2
+        + vec3(0.2, 0.65, 1.0) * inArea * exp(-pow((reach - flooded) * 22.0, 2.0)) * 0.7;
+    }
+    vec3 lit = paint.rgb * (0.6 + pool * 1.5);
+    if (isFloor > 0.5) {
+      float d = distance(vWorld.xz, robot.xz);
+      lit *= 1.0 - 0.5 * exp(-d * d * 16.0);
+    }
+    colour = colour * (1.0 - paint.a) + lit + outline;
+    float alpha = mix(1.0, line * 0.16 * (1.0 - paint.a * 0.5), open);
     gl_FragColor = vec4(colour, alpha);
   }`;
 
@@ -96,13 +130,15 @@ export class Room extends THREE.Group {
   }
 
   surface(name, width, height, position, rotation) {
+    const paint = new PaintedSurface(width, height);
     const material = new THREE.ShaderMaterial({
       vertexShader, fragmentShader, transparent: true, side: THREE.DoubleSide,
       uniforms: { open: { value: 0 }, robot: this.robotPosition, isFloor: { value: name === 'floor' ? 1 : 0 },
-        inward: { value: new THREE.Vector3() }, ...this.lights },
+        inward: { value: new THREE.Vector3() }, ...this.lights, ...paint.uniforms },
     });
     const mesh = new THREE.Mesh(new THREE.PlaneGeometry(width, height), material);
     mesh.name = name;
+    mesh.userData.paint = paint;
     mesh.position.set(...position);
     mesh.rotation.set(...rotation);
     mesh.updateMatrixWorld();
@@ -111,9 +147,17 @@ export class Room extends THREE.Group {
     return mesh;
   }
 
+  /** Show these layers of paint, given for the whole room with the bottom one first. */
+  setPaint(layers, animate) {
+    for (const mesh of this.surfaces) {
+      mesh.userData.paint.show(layers.filter(l => l.surface.replace(' wall', '') === mesh.name), animate);
+    }
+  }
+
   update(camera, robot, dt) {
     this.robotPosition.value.copy(robot);
     for (const mesh of this.surfaces) {
+      mesh.userData.paint.update(Math.min(dt, 0.1));
       // A surface opens up when the camera is on its outside.
       const outside = camera.position.clone().sub(mesh.position).dot(mesh.userData.inward) < 0.05;
       const open = mesh.material.uniforms.open;

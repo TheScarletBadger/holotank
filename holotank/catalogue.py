@@ -53,7 +53,8 @@ COLORS = {
     "yellow": "#f7cf3d", "mustard": "#d9a21b", "lime": "#9fd13c", "green": "#3f9d54", "mint": "#8fe0bd",
     "teal": "#1f938c", "turquoise": "#35c7c0", "sky blue": "#79bdf0", "blue": "#2f6fe0", "navy": "#22386b",
     "purple": "#8450c8", "pink": "#f58fb6", "magenta": "#dc3f94", "terracotta": "#c4623e", "brown": "#7a4e2e",
-    "walnut": "#6d4426", "oak": "#c0905a", "gold": "#d8ab44",
+    "walnut": "#6d4426", "oak": "#c0905a", "gold": "#d8ab44", "sage": "#9caf88", "beige": "#d9c7a3",
+    "lavender": "#b9a4dc", "burgundy": "#7a2335", "charcoal": "#3b4048",
 }
 
 SIZE_WORDS = {"small": 0.8, "medium": 1.0, "large": 1.25}

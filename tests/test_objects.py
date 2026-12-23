@@ -93,7 +93,6 @@ def test_hanging(world):
     assert conjure(world, type="clock", at="east wall").heading == 270
     assert "Hanging: picture_frame_1 on the north wall, clock_1 on the east wall." in world.describe()
     refuse(world, 'conjure_object(type="clock", at=[0, 0])', "hangs on a wall")
-    refuse(world, 'conjure_object(type="clock", at="east wall", facing="north")', "faces into the room")
 
 
 def test_rug_goes_under_things_and_is_walked_over(world):
@@ -104,16 +103,38 @@ def test_rug_goes_under_things_and_is_walked_over(world):
     assert "Arrived at rug_2. Now at [0.0, -3.0]" in run(world, 'move(to="rug_2")')
 
 
+def test_small_misfits_are_put_right_and_mentioned(world):
+    """Things the model really asked for."""
+    armchair = conjure(world, type="armchair", at=[2, 0.5])
+    text = run(world, 'conjure_object(type="floor_lamp", at=[2, 1.0], facing="west", size="small")')
+    lamp = world.items["floor_lamp_1"]
+    assert "Placed it 0." in text and "from [2.0, 1.0], because armchair_1 is in the way there." in text
+    assert problem(world, lamp) is None and not lamp.overlaps(armchair)
+    text = run(world, 'conjure_object(type="shelf", at=[5, 0], facing="west", size="large")')
+    assert "because it would stick out of the room there" in text and world.items["shelf_1"].x > 4.5
+    text = run(world, 'conjure_object(type="rug", at=[-2, -2], size=[4, 4])')
+    assert "Made it 4 x 3.2 m, as close as a rug can get to that size." in text and world.items["rug_1"].d == 3.2
+    text = run(world, 'conjure_object(type="picture_frame", at="north wall", facing="east")')
+    assert "facing was ignored" in text and world.items["picture_frame_1"].heading == 180
+    text = run(world, 'modify_object(object="picture_frame_1", facing="east", color="red")')
+    assert "facing was ignored" in text and "red" in text
+    refuse(world, 'modify_object(object="picture_frame_1", facing="east")', "always faces into the room")
+    assert "Only a spotlight" in run(world, 'conjure_object(type="stool", at=[-4, 4], target=[1, 1])')
+    assert "has no facing" in run(world, 'conjure_object(type="spotlight", at=[0, 0], facing="north")')
+    assert conjure(world, type="table", at=[-3, 2], size=[2, 1]).h == SPECS["table"].h
+    text = run(world, 'modify_object(object="table_1", at=[-4.9, 2])')
+    assert "Placed it" in text and problem(world, world.items["table_1"], {"table_1"}) is None
+
+
 def test_refusals_explain_and_suggest(world):
-    conjure(world, type="table", at=[2, 2])
-    refuse(world, 'conjure_object(type="sofa", at=[2, 2])', "table_1 is in the way", "nearest spot that works is [")
-    refuse(world, 'conjure_object(type="sofa", at=[4.9, 0])', "stick out of the room", "nearest spot")
+    conjure(world, type="table", at=[2, 2], size=[2.6, 1.6])
+    refuse(world, 'conjure_object(type="sofa", at=[2, 2], size="large")', "table_1 is in the way", "nearest spot that works is [")
     refuse(world, 'conjure_object(type="sofa", at="on table_1")', "can't stand on table_1")
     refuse(world, 'conjure_object(type="dragon")', "no object type", "armchair")
     refuse(world, 'conjure_object(type="sofa", color="plaid")', "no colour", "teal")
-    refuse(world, 'conjure_object(type="sofa", size=[9, 1, 1])', "width 0.95 to 3.80")
+    refuse(world, 'conjure_object(type="sofa", size=[9])', "width 0.95 to 3.80")
+    refuse(world, 'conjure_object(type="clock", at="east wall", size=[1, 1, 1])', "[width, height]")
     refuse(world, 'conjure_object(type="sofa", at="somewhere nice")', "could not understand")
-    refuse(world, 'conjure_object(type="sofa", target=[1, 1])', "Only a spotlight")
     refuse(world, "conjure_object()", "needs type")
     refuse(world, 'use_object(object="table_1")', "can't be used")
     refuse(world, 'modify_object(object="table_1")', "Say what to change")
@@ -230,6 +251,9 @@ def test_random_sessions_keep_the_room_sound(world, seed):
         except ToolError:
             pass
         for item in world.items.values():
+            if item.kind == "spotlight":        # light, not a solid thing, so its beam may spill past a wall
+                assert max(map(abs, (item.x, item.y, item.tx, item.ty))) <= HALF
+                continue
             assert problem(world, item) is None, (item.id, problem(world, item), name, args)
         for item in world.solids:
             assert not item.contains(*world.origin, RADIUS - 0.03), (item.id, name, args)
