@@ -16,6 +16,7 @@ from aiohttp import WSMsgType, web
 from holotank import tools
 from holotank.connections import ConnectionProblem
 from holotank.mind import SHOWN, Mind
+from holotank.sessions import SessionError
 from holotank.settings import KINDS, SettingsError, clean_address
 from holotank.world import ToolError, World
 
@@ -30,6 +31,7 @@ class Session:
     def __init__(self, save_file):
         self.save_file = Path(save_file)
         self.world = self.load()
+        self.kept = self.world.to_dict()    # the room as it was last saved
         self.clients = set()
         self.shown_paint = self.world.paint_version
         self.views, self.looks = {}, 0      # pictures asked of the browser: {number: future}, and how many so far
@@ -51,13 +53,28 @@ class Session:
 
     def save(self):
         """Write to a temporary file first, so closing the window mid-save can't damage the room."""
+        self.kept = self.world.to_dict()
         try:
             self.save_file.parent.mkdir(parents=True, exist_ok=True)
             draft = self.save_file.with_suffix(".tmp")
-            draft.write_text(json.dumps(self.world.to_dict(), indent=1), encoding="utf-8")
+            draft.write_text(json.dumps(self.kept, indent=1), encoding="utf-8")
             os.replace(draft, self.save_file)
         except OSError as error:
             log.error("Could not save the room: %s", error)
+
+    def hurry(self):
+        """Finish what the robot is doing at once, because the room is about to be replaced."""
+        try:
+            while self.world.moving:
+                self.world.step(0.1)
+        except Exception:
+            log.exception("Something went wrong while finishing an action early")
+            self.world.begin([])
+
+    def replace(self, world):
+        """Go on with another room."""
+        self.world, self.shown_paint = world, None
+        self.save()
 
     def picture(self):
         """The state to send out, with the paint only if it has changed since last time."""
@@ -215,6 +232,27 @@ async def models(request):
     return web.json_response({"ok": True, "address": address, "models": found})
 
 
+async def sessions(request):
+    """GET the saved sessions, or POST {"do": "save", "load" or "delete", "name"}. Saving over another one needs "replace": true."""
+    mind, answer, status = request.app[MIND], {"ok": True}, 200
+    if request.method == "POST":
+        body = await read(request)
+        do, name = body.get("do"), str(body.get("name") or "").strip()
+        try:
+            if do == "save":
+                if not await mind.save_session(name, body.get("replace") is True):
+                    answer = {"ok": False, "taken": True, "message": f'There is already a session called "{name}".'}
+            elif do == "load":
+                await asyncio.shield(mind.load_session(name))       # finished even if the page is closed halfway
+            elif do == "delete":
+                await asyncio.to_thread(mind.sessions.delete, name)
+            else:
+                raise SessionError("Say what to do: save, load or delete.")
+        except (SessionError, OSError) as error:
+            answer, status = {"ok": False, "message": str(error)}, 400
+    return web.json_response(answer | {"sessions": await asyncio.to_thread(mind.sessions.listed)}, status=status)
+
+
 async def run_mind(request):
     """Body is {"run": true} to set the robot going or {"run": false} to pause it."""
     mind = request.app[MIND]
@@ -265,7 +303,8 @@ def make_app(save_file=SAVE):
     app[MIND] = Mind(app[SESSION], Path(save_file).parent)
     app.add_routes([web.get("/", index), web.get("/ws", socket), web.get("/api/state", state), web.post("/api/command", command),
                     web.get("/api/settings", settings), web.post("/api/settings", settings), web.post("/api/models", models),
-                    web.post("/api/mind", run_mind), web.get("/views/{name}", view), web.static("/", WEB)])
+                    web.post("/api/mind", run_mind), web.get("/api/sessions", sessions), web.post("/api/sessions", sessions),
+                    web.get("/views/{name}", view), web.static("/", WEB)])
 
     async def stop_thinking(app):
         await app[MIND].close()

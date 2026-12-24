@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+import os
 import re
 import time
 from collections import deque
@@ -13,6 +14,7 @@ from .catalogue import MAX_TEXT, SPECS
 from .connections import CONNECTIONS, ConnectionProblem
 from .paint import PATTERNS, SURFACES, listed
 from .sculpt import MAX_PARTS, SHAPES, build
+from .sessions import Sessions
 from .settings import Settings
 from .tools import TOOLS
 from .world import plain
@@ -112,6 +114,8 @@ SHOWN = 300               # log entries sent to a browser when it opens
 MAX_VIEWS = 300           # pictures of what it looked at that are kept
 RETRY = (3, 10, 30)       # seconds to wait after each failure in a row, then give up
 MAX_LOG = 20_000_000      # bytes before a new log file is started
+GUESS = 3.0               # letters in a token, on the low side, until the server has counted the tokens of a message
+FULL = 0.95               # of the context that isn't kept free for the reply. Beyond this, older memories are cut down
 
 
 # ---- what the model is told it can do ------------------------------------------------
@@ -300,17 +304,33 @@ class Journal:
             if file.stat().st_size > MAX_LOG:
                 file.rename(file.with_name(f"{file.stem}-until-{time.strftime('%Y-%m-%d-%H%M%S')}.jsonl"))
             else:
-                for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
-                    try:
-                        entry = json.loads(line)
-                        if entry["kind"] == "reset":        # how older versions marked a fresh start
-                            self.entries.clear()
-                        elif entry["kind"] in ("thought", "plan", "turn", "note") and isinstance(entry["id"], int):
-                            self.entries.append(entry)
-                    except (ValueError, KeyError, TypeError):
-                        continue        # a line cut short when the window was closed
+                self.read(file.read_text(encoding="utf-8", errors="replace"))
         self.next_id = max((e["id"] for e in self.entries), default=0) + 1
         self.first = 0      # entries with lower ids were cleared, so they are gone for good
+
+    def read(self, text):
+        for line in text.splitlines():
+            try:
+                entry = json.loads(line)
+                if entry["kind"] == "reset":        # how older versions marked a fresh start
+                    self.entries.clear()
+                elif entry["kind"] in ("thought", "plan", "turn", "note") and isinstance(entry["id"], int):
+                    self.entries.append(entry)
+            except (ValueError, KeyError, TypeError):
+                continue        # a line cut short when the window was closed
+
+    def text(self):
+        return "".join(json.dumps(entry, ensure_ascii=False) + "\n" for entry in self.entries)
+
+    def replace(self, text):
+        """Put another log in place of this one."""
+        self.file.parent.mkdir(parents=True, exist_ok=True)
+        draft = self.file.with_suffix(".tmp")
+        draft.write_text(text, encoding="utf-8")
+        os.replace(draft, self.file)
+        self.entries.clear()
+        self.read(text)
+        self.next_id, self.first = max((e["id"] for e in self.entries), default=0) + 1, 0
 
     def clear(self):
         self.entries.clear()
@@ -451,6 +471,35 @@ def remember(entry, longest=100_000):
             lines.append(f"You {'noticed' if action.get('view') else 'thought'}: {action['thought']}")
     # What it wrote instead is left out: shown that, models copy it and write again instead of acting.
     return f"Turn {entry['turn']}. " + "\n".join(lines or ["You called no tool, so your body did nothing."])
+
+
+def chapters(life):
+    """The life in pieces that belong together: a thought, the plan that came of it, and what was done for it."""
+    pieces = []
+    for entry in life:
+        planned = pieces and any(e["kind"] == "plan" for e in pieces[-1])
+        if not pieces or entry["kind"] == "thought" or entry["kind"] == "plan" and planned:
+            pieces.append([])
+        pieces[-1].append(entry)
+    return pieces
+
+
+def outline(chapter):
+    """What is left of a chapter when memory gets full: what it thought and planned, what it read, and how the plan ended."""
+    lines = [remember(e) for e in chapter if e["kind"] != "turn"]
+    for action in (a for e in chapter if e["kind"] == "turn" for a in e["actions"]):
+        if action.get("poem"):
+            read = f'You read "{action["poem"]["title"]}" by {action["poem"]["author"]}'
+            lines.append(f"{read} and thought: {action['thought']}" if action.get("thought") else f"{read}.")
+    plan, done, failed, _, over = progress(chapter)
+    if plan:
+        size = plan_size(plan)
+        part = f"{done} of {size} actions {'was' if done == 1 else 'were'} done."
+        outcome = next((a["result"] for e in reversed(chapter) if e["kind"] == "turn" for a in e["actions"] if a["tool"] == "finish_plan" and a["ok"]), "")
+        lines.append({"done": "(You did all of it.)", "ended": f"(You ended it early, after {done} of {size} actions: {outcome})",
+                      "failed": f"(You gave up after {failed} failed tries. {part})",
+                      "wandered": f"(You gave up, because you kept walking. {part})"}.get(over, f"({part})"))
+    return "\n".join(lines)
 
 
 def cut(text, longest):
@@ -636,14 +685,17 @@ class Mind:
         self.reading = False            # is it thinking about something it read?
         self.looking = False            # or about something it sees?
         self.views = folder / "views"   # pictures of what it looked at
+        self.sessions = Sessions(folder / "sessions")
         self.crafting = {c.doing: "" for c in CRAFTS.values()}      # "composing" while it thinks what to make, then e.g. "painting"
         self.bubble = None              # the latest thing to show in the thought bubble: {"id", "text"}
         self.prepared = None            # the settings the model was made ready with
         self.preparing = asyncio.Lock()
         self.stopping = asyncio.Event()
-        self.oldest = 0                 # id of the oldest turn still remembered
+        self.oldest = 0                 # what has a lower id is forgotten
+        self.whole = 0                  # and of the rest, what has a lower id is only remembered in outline
         self.life = 0                   # goes up each time the room is reset
-        self.letters_per_token = 3.0
+        self.letters_per_token, self.counted = GUESS, False
+        self.used = 0                   # tokens in the last request for a thought, a plan or a turn, as counted by the server
         self.background = set()
 
     # -- what the browser sees
@@ -652,7 +704,9 @@ class Mind:
         plan, done, _, _, over = progress(self.journal.life())
         if over and not self.reading and not self.looking:       # the last action of a plan can be one of these, which take a while
             plan = None
+        size = self.settings.server["context"]
         return {"type": "mind", "state": self.state, "detail": self.detail, "running": self.wanted,
+                "context": {"used": self.used, "size": size, "fades": round((size - self.limit) * FULL)} if self.used else None,
                 "model": self.settings.server["model"], "plan": plan and {"id": plan["id"], "text": plan["plan"], "steps": plan.get("steps") or [], "done": done},
                 "reading": self.reading, "looking": self.looking, **self.crafting, "bubble": self.bubble}
 
@@ -713,15 +767,48 @@ class Mind:
         self.interrupt()        # it may have begun thinking about the old room again
         self.journal.clear()
         self.clear_views(0)
-        self.oldest, self.bubble = 0, None
+        self.oldest, self.whole, self.used, self.bubble = 0, 0, 0, None
         await self.session.broadcast({"type": "log", "whole": True, "entries": []})
         await self.session.broadcast(self.status())
         return done
 
+    async def save_session(self, name, replace=False):
+        """Keep the room, the log and the pictures as they are now under a name. False if that is taken. The room is as it was after
+        the last thing the robot finished, as when the window is closed."""
+        pictures = sorted(self.views.glob("*.jpg"))
+        return await asyncio.to_thread(self.sessions.save, name, self.session.kept, self.journal.text(), pictures, replace)
+
+    async def load_session(self, name):
+        """Go back to a saved session, with the robot paused."""
+        world, text, pictures = await asyncio.to_thread(self.sessions.load, name)
+        self.wanted = False
+        self.stopping.set()
+        self.life += 1
+        await self.drop()
+        await self.show("paused")
+        self.session.hurry()
+        async with self.session.lock:
+            self.journal.replace(text)      # if this fails, everything is still as it was
+            self.session.replace(world)
+            self.oldest, self.whole, self.used, self.bubble = 0, 0, 0, None
+            self.letters_per_token, self.counted = GUESS, False     # it differs between a long memory and a short one
+            self.clear_views(0)
+            try:
+                self.views.mkdir(parents=True, exist_ok=True)
+                for file, picture in pictures.items():
+                    (self.views / file).write_bytes(picture)
+            except OSError as error:
+                log.error("Could not restore the pictures: %s", error)
+        log.info('Loaded the session "%s": %d objects', name, len(world.items))
+        await self.session.broadcast({"type": "reload"})        # everything on the page is out of date
+
     async def by_hand(self, name, args):
         """A command from the command box. What is read, looked at, painted, written or sculpted this way, the robot has done too."""
+        life = self.life
         done = await self.session.run(name, args)
         poem, view, craft = done.pop("poem", None), done.pop("view", None), craft_in(done)
+        if self.life != life:
+            return done
         if poem or view or craft:
             action = {"tool": name, "args": args, **({"result": done["message"], "ok": True, "poem": poem} if poem else {"result": None, "ok": None})}
             entry = self.journal.new("turn", turn=self.journal.next_turn(), reasoning="", actions=[action], by_hand=True)
@@ -762,12 +849,16 @@ class Mind:
                 await self.note(str(problem))
         self.later(load())
 
-    async def close(self):
-        self.wanted = False
+    async def drop(self):
+        """Stop everything the mind is in the middle of."""
         tasks = [t for t in (self.task, *self.thinking, *self.background) if t and not t.done()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
+
+    async def close(self):
+        self.wanted = False
+        await self.drop()
         if self.http:
             await self.http.close()
 
@@ -858,8 +949,11 @@ class Mind:
         reply = await self.ask(connection, told, message, offered)
         if reply.prompt_tokens > 200:
             self.letters_per_token = max(1.5, min(5.0, (len(message) + fixed(offered, in_character(told, self.settings.personality))) / reply.prompt_tokens))
+            if not self.counted:        # with the guess, more may have been cut down than needed
+                self.counted, self.oldest, self.whole = True, 0, 0
         if self.life != life:
             return
+        self.used = reply.prompt_tokens
         if reflecting:
             thought = one_sentence(next((args["thought"] for _, args in reply.calls if args and args.get("thought")), reply.text))
             if not thought:
@@ -1113,17 +1207,42 @@ class Mind:
         return text + (f"\n{failed} of your tries failed. After {MAX_FAILURES} the plan is over." if failed else "")
 
     def message(self, history, limit, offered, intent):
-        """Memory, senses and plan. When memory outgrows the context the oldest part goes, a good piece at a time,
-        because the model reads much faster when the start of the message is the same as last turn."""
+        """Memory, senses and plan. When memory outgrows the context, older chapters are cut down to an outline, and if that isn't enough
+        the oldest go. A good piece at a time, because the model reads much faster when the start of the message is the same as last turn."""
         senses = f"WHAT YOU SENSE NOW\n{self.session.world.describe()}\n\nYOUR PLAN\n{intent}"
-        room = int((self.settings.server["context"] - limit) * self.letters_per_token * 0.95) - fixed(offered, in_character(SYSTEM, self.settings.personality)) - len(senses) - 200
-        kept = [(e["id"], remember(e, max(400, room // 3))) for e in history if e["id"] >= self.oldest]
-        if sum(len(m) + 1 for _, m in kept) > room:
-            while kept and sum(len(m) + 1 for _, m in kept) > room * 0.7:
-                kept.pop(0)
-            self.oldest = kept[0][0] if kept else (history[-1]["id"] + 1 if history else 0)
-        lines = [m for _, m in kept] or ["Nothing yet."]
-        if history and len(kept) < len(history):
+        room = int((self.settings.server["context"] - limit) * self.letters_per_token * FULL) - fixed(offered, in_character(SYSTEM, self.settings.personality)) - len(senses) - 200
+        parts = [chapter for chapter in chapters(history) if chapter[-1]["id"] >= self.oldest]
+        texts = [[(e["id"], remember(e, max(400, room // 3))) for e in chapter if e["id"] >= self.oldest] for chapter in parts]
+
+        def shorten(n):
+            last, short = parts[n][-1]["id"], outline(parts[n])
+            texts[n] = [(last, short)] if short else []
+            self.whole = max(self.whole, last + 1)
+
+        def size():
+            return sum(len(text) + 1 for chapter in texts for _, text in chapter)
+
+        old = [n for n, chapter in enumerate(parts) if chapter[-1]["id"] < self.whole]
+        for n in old:
+            shorten(n)
+        full = size() > room
+        if full:
+            # The latest two plans stay as they are: the one it is busy with, or has just finished, and the one before that.
+            planned = [n for n, chapter in enumerate(parts) if any(e["kind"] == "plan" for e in chapter)]
+            for n in range(len(old), planned[-2] if len(planned) > 1 else 0):
+                if size() <= room * 0.7:
+                    break
+                shorten(n)
+        kept = [memory for chapter in texts for memory in chapter]
+        if full and size() > room * 0.7:
+            left = size()
+            while kept and left > room * 0.7:
+                left -= len(kept.pop(0)[1]) + 1
+            self.oldest = kept[0][0] if kept else history[-1]["id"] + 1
+        lines = [text for _, text in kept] or ["Nothing yet."]
+        if history and self.whole > history[0]["id"] and self.whole > self.oldest:
+            lines.insert(0, "(Of your older plans you remember only what you thought, wanted and read, and how they ended.)")
+        if history and self.oldest > history[0]["id"]:
             lines.insert(0, "(Older memories have faded.)")
         return "WHAT YOU REMEMBER\n" + "\n".join(lines) + "\n\n" + senses
 

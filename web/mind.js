@@ -234,6 +234,18 @@ export function showLog({ entries, whole }) {
 const STATES = { paused: 'Paused', reflecting: 'Taking stock', planning: 'Planning', thinking: 'Thinking', acting: 'Acting', loading: 'Getting ready', trouble: 'Trouble' };
 let running = false;
 
+/** How much of the context the last message to the model filled, with a mark where older memories are cut down. */
+function showContext(context) {
+  $('memory').hidden = !context;
+  if (!context) return;
+  const { used, size, fades } = context, part = Math.min(100, Math.round(used / size * 100)), bar = $('memory-bar');
+  $('memory-used').textContent = `Context ${part}%`;
+  bar.setAttribute('aria-valuenow', part);
+  bar.querySelector('i').style.width = `${part}%`;
+  bar.querySelector('b').style.left = `${fades / size * 100}%`;
+  $('memory').title = `${used.toLocaleString()} of ${size.toLocaleString()} tokens. From the mark on, older memories are shortened.`;
+}
+
 export function showMind(mind) {
   running = mind.running;
   const doing = mind.reading ? 'Reading' : mind.looking ? 'Looking' : mind.painting ? 'Painting' : mind.writing ? 'Writing' : mind.sculpting ? 'Sculpting' : '';
@@ -243,6 +255,7 @@ export function showMind(mind) {
   $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || doing || STATES[mind.state];
   $('state').dataset.state = mind.state;
   $('model-name').textContent = mind.model || 'No model chosen';
+  showContext(mind.context);
   $('plan').hidden = !mind.plan;
   $('plan-text').textContent = mind.plan?.text ?? '';
   $('plan').querySelector('.steps')?.remove();
@@ -352,6 +365,7 @@ $('open-settings').addEventListener('click', async () => {
   field('personality-on').checked = Boolean(saved.personality?.enabled);
   character();
   calm();
+  openSessions();
   dialog.showModal();
   fill(saved.kind);
 });
@@ -387,12 +401,102 @@ form.addEventListener('submit', async event => {
   }
 });
 
+// ---- saved sessions ----
+
+const nameBox = $('session-name'), saveButton = $('save-session');
+let kept = [], asking = null;       // the button that was clicked once and now asks to be clicked again: {name, what}
+
+function tell(text, bad = false) {
+  $('sessions-message').textContent = text;
+  $('sessions-message').classList.toggle('bad', bad);
+}
+
+function count(number, thing) {
+  return number === null ? null : `${number} ${thing}${number === 1 ? '' : 's'}`;
+}
+
+function listSessions() {
+  $('session-list').replaceChildren(...kept.map(({ name, saved, objects, plans }) => {
+    const row = make('li'), about = make('div', '', name), sure = asking?.name === name ? asking.what : null;
+    const when = new Date(saved * 1000).toLocaleString([], { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+    about.append(make('small', '', sure === 'load' ? 'The room and log you have now are replaced.' : sure === 'delete' ? 'This can\'t be undone.'
+      : [when, count(objects, 'object'), count(plans, 'plan')].filter(Boolean).join(', ')));
+    const button = (what, text, again) => {
+      const element = make('button', sure === what ? '' : 'quiet-button', sure === what ? again : text);
+      element.type = 'button';
+      element.setAttribute('aria-label', `${element.textContent}: ${name}`);
+      element.addEventListener('click', () => {
+        if (sure === what) return changeSession(what, name);
+        asking = { name, what };
+        listSessions();
+        $('session-list').querySelector('button:not(.quiet-button)')?.focus();
+      });
+      return element;
+    };
+    row.append(about);
+    if (sure !== 'delete') row.append(button('load', 'Load', 'Yes, load it'));
+    if (sure !== 'load') row.append(button('delete', 'Delete', 'Yes, delete it'));
+    if (sure) {
+      const back = make('button', 'quiet-button', 'No');
+      back.type = 'button';
+      back.addEventListener('click', () => { asking = null; listSessions(); });
+      row.append(back);
+    }
+    return row;
+  }));
+  saveButton.textContent = asking?.what === 'save' ? 'Replace it' : 'Save';
+}
+
+async function changeSession(what, name, replace = false) {
+  asking = null;
+  saveButton.disabled = true;
+  tell({ save: 'Saving', load: 'Loading', delete: 'Deleting' }[what]);
+  let reply;
+  try {
+    reply = await ask('/api/sessions', { do: what, name, replace });
+  } catch {
+    reply = { ok: false, message: 'No reply from Holotank. Is its window still open?' };
+  }
+  saveButton.disabled = false;
+  kept = reply.sessions ?? kept;
+  if (reply.taken) {
+    asking = { name: null, what: 'save' };
+    tell(`${reply.message} Replace it?`, true);
+  } else if (!reply.ok) tell(reply.message, true);
+  else tell({ save: `Saved "${name}".`, load: `Loaded "${name}".`, delete: `Deleted "${name}".` }[what]);
+  listSessions();
+}
+
+function openSessions() {
+  const now = new Date(), two = number => String(number).padStart(2, '0');
+  nameBox.value = `${now.getFullYear()}-${two(now.getMonth() + 1)}-${two(now.getDate())} ${two(now.getHours())}.${two(now.getMinutes())}`;
+  asking = null;
+  kept = [];
+  tell('');
+  listSessions();
+  ask('/api/sessions').then(reply => { kept = reply.sessions; listSessions(); }).catch(() => {});
+}
+
+const saveSession = () => changeSession('save', nameBox.value.trim(), asking?.what === 'save');
+saveButton.addEventListener('click', saveSession);
+nameBox.addEventListener('input', () => {
+  if (asking?.what !== 'save') return;
+  asking = null;        // another name, so nothing to replace
+  tell('');
+  listSessions();
+});
+nameBox.addEventListener('keydown', event => {
+  if (event.key !== 'Enter') return;
+  event.preventDefault();       // it would apply the settings
+  if (!saveButton.disabled) saveSession();
+});
+
 // Resetting takes a second click, because it can't be undone.
 let sure = false;
 function calm() {
   sure = false;
   $('reset').textContent = 'Reset environment';
-  $('reset-hint').textContent = 'Clears the room, the log and everything the robot remembers. The settings above stay.';
+  $('reset-hint').textContent = 'Clears the room, the log and everything the robot remembers. The settings and saved sessions stay.';
 }
 $('reset').addEventListener('click', () => {
   if (!sure) {

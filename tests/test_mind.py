@@ -15,8 +15,8 @@ from holotank import mind as minds
 from holotank import tools
 from holotank.connections import CONNECTIONS, ConnectionProblem
 from holotank.catalogue import SPECS
-from holotank.mind import ACTING, LOOKING, MAX_WALKS, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, STOCK, SYSTEM, TAKING_STOCK, TOLD, Journal, Mind, \
-    in_character, by_walking, current_plan, fixed, fresh_thought, listed_steps, one_sentence, options, progress, remember, tidy
+from holotank.mind import FULL, ACTING, LOOKING, MAX_WALKS, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, STOCK, SYSTEM, TAKING_STOCK, TOLD, Journal, Mind, \
+    in_character, by_walking, chapters, current_plan, fixed, fresh_thought, listed_steps, one_sentence, options, outline, progress, remember, tidy
 from holotank.poems import POEMS
 from holotank.settings import MAX_PERSONALITY, Settings, SettingsError, clean_address
 from holotank.world import ToolError, World
@@ -919,6 +919,123 @@ def test_memory_fits_the_context_and_fades_in_steps(tmp_path):
         faded = faded or "Older memories have faded" in message
         starts.add(mind.oldest)
     assert faded and len(starts) * 10 < 260     # the start changes at most every ten turns, so the model can reuse what it has read
+
+
+def deed(tool="wait", ok=True, **more):
+    return {"tool": tool, "args": more.pop("args", {}), "ok": ok, "result": more.pop("result", "Done."), **more}
+
+
+def lived(journal, *turns, name="1", steps=("Make a sofa", "Read a book", "Rest")):
+    """Add a thought, a plan and what was done for it to a log, one turn for each action."""
+    journal.new("thought", text=f"Thought {name}.", reasoning="")
+    journal.new("plan", plan=f"Goal {name}.", steps=list(steps), reasoning="")
+    for action in turns:
+        journal.new("turn", turn=journal.next_turn(), reasoning="", actions=[action])
+
+
+ROSE = {"title": "A Red, Red Rose", "author": "Robert Burns", "text": "O my Luve is like a red, red rose\n" * 12}
+
+
+@pytest.mark.parametrize("turns, ending", [
+    ((deed("conjure_object"), deed("use_object", poem=ROSE, thought="It is tender."), deed()), "(You did all of it.)"),
+    ((deed("conjure_object"), deed("finish_plan", result="It is cosy enough.")), "(You ended it early, after 1 of 3 actions: It is cosy enough.)"),
+    ((deed("conjure_object"), *[deed("use_object", ok=False, result="Error: no.")] * 3), "(You gave up after 3 failed tries. 1 of 3 actions was done.)"),
+    ((deed("move", args={"to": [1, 1]}),) * MAX_WALKS, "(You gave up, because you kept walking. 0 of 3 actions were done.)"),
+    ((deed("conjure_object"), deed("switch_light")), "(2 of 3 actions were done.)")])
+def test_an_old_plan_is_remembered_in_outline(tmp_path, turns, ending):
+    journal = Journal(tmp_path / "log.jsonl")
+    lived(journal, *turns)
+    lines = outline(journal.life()).split("\n")
+    assert lines[:5] == ["You took stock and thought: Thought 1.", "Your plan: Goal 1.", "1. Make a sofa", "2. Read a book", "3. Rest"]
+    poem = ['You read "A Red, Red Rose" by Robert Burns and thought: It is tender.'] if turns[1].get("poem") else []
+    assert lines[5:] == [*poem, ending]
+
+
+def test_what_is_read_by_hand_stays_in_the_outline(tmp_path):
+    journal = Journal(tmp_path / "log.jsonl")
+    journal.new("turn", turn=1, reasoning="", by_hand=True, actions=[deed("use_object", poem=ROSE)])
+    journal.new("turn", turn=2, reasoning="", by_hand=True, actions=[deed("look_at", thought="Blue.", view="2-1.jpg")])
+    lived(journal, deed())
+    lived(journal, deed(), name="2")
+    assert [len(c) for c in chapters(journal.life())] == [2, 3, 3]
+    assert outline(chapters(journal.life())[0]) == 'You read "A Red, Red Rose" by Robert Burns.'
+
+
+def test_older_plans_are_cut_down_before_anything_is_forgotten(tmp_path):
+    mind = Mind(SimpleNamespace(world=World()), tmp_path)
+    mind.settings.change({"servers": {"lmstudio": {"context": 16384}}})
+    long, stages, starts = "It went well and everything is where it should be. " * 4, [], set()
+    size = lambda message: (len(message) + fixed(ACTING)) / mind.letters_per_token
+    for n in range(1, 200):
+        poem = {"poem": ROSE, "thought": f"Opinion {n}."} if n % 2 else {}
+        lived(mind.journal, deed("conjure_object", result=f"Made {n}. {long}"), deed("use_object", result=long, **poem), deed(result=long), name=f"{n}")
+        message = mind.message(mind.journal.life(), mind.limit, ACTING, "x")
+        assert size(message) + mind.limit <= 16384 and size(message) <= (16384 - mind.limit) * FULL
+        for recent in {n, max(1, n - 1)}:       # the latest two plans are whole
+            assert f"Made {recent}. " in message and f"Goal {recent}." in message
+        whole = [k for k in range(1, n + 1) if f"Made {k}. " in message]
+        plans = [k for k in range(1, n + 1) if f"Your plan: Goal {k}.\n" in message]
+        assert whole == list(range(whole[0], n + 1)) and plans == list(range(plans[0], n + 1))
+        assert all(f"Opinion {k}." in message for k in plans if k % 2) and message.count("O my Luve") == 12 * sum(k % 2 for k in whole)
+        stages.append((plans[0] > 1, whole[0] > plans[0]))
+        assert ("Of your older plans" in message, "Older memories have faded" in message) == (whole[0] > plans[0], plans[0] > 1)
+        starts.add((mind.oldest, mind.whole))
+    assert stages[0] == (False, False) and (False, True) in stages and stages[-1] == (True, True)
+    assert stages.index((False, True)) * 2 < next(n for n, s in enumerate(stages) if s[0])         # it now goes back at least twice as far
+    assert len(starts) < 200 / 3        # and stays the same for a while, so the model can reuse what it has read
+
+    again = Mind(SimpleNamespace(world=World()), tmp_path / "again")        # after a restart it is much the same
+    again.settings.change({"servers": {"lmstudio": {"context": 16384}}})
+    again.journal.replace(mind.journal.text())
+    message = again.message(again.journal.life(), again.limit, ACTING, "x")
+    assert size(message) <= (16384 - again.limit) * FULL and "Of your older plans" in message and "Made 199. " in message and "Made 198. " in message
+
+
+def test_the_page_is_told_how_full_the_context_is(tmp_path, monkeypatch):
+    big = says(call("conjure_object", type="stool", at=[1, 1]))
+    big["usage"]["prompt_tokens"] = 8000
+    unknown = says(call("wait"))
+    del unknown["usage"]
+    model = FakeModel(plans(), big, says(call("write", text="Hi")), says(call("conjure_object", type="sign", at="north wall")), says(call("write", text="Hi")), unknown)
+
+    async def steps(mind, client):
+        before, seen = mind.status()["context"], []
+        broadcast = mind.session.broadcast
+
+        async def listen(message):
+            if message["type"] == "mind" and message["context"] and message["context"]["used"] not in seen:
+                seen.append(message["context"]["used"])
+            await broadcast(message)
+        mind.session.broadcast = listen
+        mind.settings.change({"servers": {"openai": {"context": 32000}}})
+        mind.start()
+        await until(lambda: 8000 in seen)
+        now = mind.status()["context"]
+        await until(lambda: len(model.asked) >= 6)
+        await mind.reset()
+        return before, seen, now, mind.status()["context"]
+    before, seen, now, after = live(tmp_path, monkeypatch, model, steps)
+    assert before is None and seen[:2] == [1500, 8000] and now == {"used": 8000, "size": 32000, "fades": 24700} and after is None
+
+
+def test_memory_cut_down_on_a_guess_comes_back(tmp_path, monkeypatch):
+    """Before the server has counted any tokens the guess is low, so after a restart too much would stay cut down."""
+    model = FakeModel(plans(), says(call("wait")))
+
+    async def steps(mind, client):
+        for n in range(1, 40):
+            lived(mind.journal, deed(result=f"Made {n}. " + "It went well. " * 45), deed(), deed(), name=f"{n}")
+        mind.settings.change({"servers": {"openai": {"context": 16384}}})
+        chars = sum(len(remember(e)) for e in mind.journal.life())
+        mind.start()
+        await until(lambda: len(model.asked) == 2)
+        return chars
+
+    monkeypatch.setitem(bare.__globals__, "bare", lambda: {**(b := says(call("take_stock", thought="It is bare."))), "usage": {"prompt_tokens": 5000}})
+    chars = live(tmp_path, monkeypatch, model, steps)
+    first, later = (r["messages"][1]["content"] for r in (model.stocks[0], model.asked[0]))
+    assert "Of your older plans" in first and "Made 1. " not in first and chars < 40000
+    assert "Made 1. " in later and "Of your older plans" not in later
 
 
 def test_damaged_log_lines_are_skipped(tmp_path):

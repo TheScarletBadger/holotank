@@ -69,6 +69,7 @@ function connect() {
   ws.onmessage = event => {
     const message = JSON.parse(event.data);
     if (message.type === 'log') return showLog(message);
+    if (message.type === 'reload') return location.reload();      // a saved session was loaded
     if (message.type === 'mind') {
       showMind(message);
       return bubble.show(message);

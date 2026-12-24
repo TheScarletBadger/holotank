@@ -22,7 +22,9 @@
         <circle cx="12" cy="12" r="3.2"/><path d="M12 2.8v2.6M12 18.6v2.6M2.8 12h2.6M18.6 12h2.6M5.5 5.5l1.8 1.8M16.7 16.7l1.8 1.8M5.5 18.5l1.8-1.8M16.7 7.3l1.8-1.8"/><circle cx="12" cy="12" r="6.8"/></svg>
     </button></header>
   <div class="controls"><button type="button" id="run">Start</button>
-    <div><div id="state" aria-live="polite">Paused</div><div id="model-name"></div></div></div>
+    <div><div id="state" aria-live="polite">Paused</div><div id="model-name"></div>
+      <div id="memory" hidden><span id="memory-used"></span>
+        <div id="memory-bar" role="meter" aria-label="Context in use" aria-valuemin="0" aria-valuemax="100"><i></i><b></b></div></div></div></div>
   <div id="plan" hidden><span>Current plan</span><p id="plan-text"></p></div>
   <div id="journal" role="log" aria-label="The robot's plans and actions" tabindex="0"></div>
   <p id="quiet">Nothing yet. Press Start and the robot's plans and actions appear here.</p>
@@ -63,6 +65,13 @@
       <small id="personality-hint">Added to everything the robot is asked while this is on.</small></div>
     <p id="settings-message" role="status"></p>
     <div class="buttons"><button>Apply</button><button type="button" id="close-settings" class="quiet-button">Cancel</button></div>
+    <section class="sessions" aria-labelledby="sessions-title">
+      <h3 id="sessions-title">Sessions</h3>
+      <small>Keeps the room, the log and what the robot remembers in a file, so you can go back to it later, even after a reset.</small>
+      <div class="pair"><input id="session-name" maxlength="60" autocomplete="off" spellcheck="false" aria-label="Name for this session"><button type="button" id="save-session" class="quiet-button">Save</button></div>
+      <p id="sessions-message" role="status"></p>
+      <ul id="session-list"></ul>
+    </section>
     <div class="danger"><button type="button" id="reset" class="quiet-button">Reset environment</button><small id="reset-hint"></small></div>
   </form>
 </dialog>

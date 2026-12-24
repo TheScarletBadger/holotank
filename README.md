@@ -35,9 +35,16 @@ is done by sitting down. If an action fails, the reason goes back to the model a
 walks in a row that don't bring the plan further, the plan is over. It can also end a plan early with `finish_plan`. The panel on the right logs
 every thought and plan with its actions underneath; click one to read the reasoning behind it.
 
-The log is also the robot's memory, so its thoughts, plans, actions and everything it has read stay in its context. When that outgrows
-the context length, the oldest part fades. **Reset environment** in the settings clears the room, the log and the robot's
-memory, and leaves the settings as they are.
+The log is also the robot's memory, so its thoughts, plans, actions and everything it has read stay in its context. When that gets
+full, older plans are cut down to an outline: what it thought and planned while taking stock, how the plan ended, and which texts it
+read with what it thought of them. The latest two plans stay whole. If that isn't enough, the oldest part fades. The panel
+still shows everything. **Context** under the model's name shows how much of the context the last message to the model filled, with
+a mark where older plans start to be cut down.
+
+**Sessions** in the settings keeps the room, the log and the pictures of what the robot looked at in one file in `data/sessions`.
+Loading it goes back to that moment with the robot paused, and pressing Start carries on with its plan. The settings are not part of
+it, so the model and the personality stay as they are. **Reset environment** clears the room, the log and the robot's memory, and
+leaves the settings and saved sessions as they are.
 
 **Reading:** using a book or bookcase opens one of the poems in `holotank/poems.json`. The whole poem goes into the robot's
 memory, and the thought it has about it appears in the bubble and the log. A bookcase gives a poem it hasn't read yet, until
@@ -171,6 +178,7 @@ Programs can send the same commands to `POST /api/command` as
 - `holotank/mind.py`: the robot's turns, memory and instructions
 - `holotank/connections.py`: LM Studio, Ollama and OpenAI-compatible servers
 - `holotank/settings.py`: connection, model and personality settings
+- `holotank/sessions.py`: saving the room, the log and the pictures together, and loading them again
 - `server.py`: web server
 - `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `sculpt.js`, `sign.js`, `eyes.js`, `mind.js`)
 - `tests/`: run with `python -m pytest`

@@ -30,11 +30,16 @@ button { padding: 8px 14px; font: inherit; font-weight: 600; color: #221a00; bac
 [hidden] { display: none !important; }
 
 .controls { display: flex; align-items: center; gap: 12px; margin: 12px 0; }
-.controls > div { min-width: 0; }
+.controls > div { flex: 1; min-width: 0; }
 #run { min-width: 78px; }
 #state { font-weight: 600; }
 #state[data-state="trouble"] { color: #ff8f7f; }
 #model-name { font-size: 12px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#memory { display: flex; align-items: center; gap: 10px; font-size: 12px; color: var(--dim); }
+#memory-used { flex: none; font-variant-numeric: tabular-nums; }
+#memory-bar { position: relative; flex: 1; max-width: 160px; height: 5px; background: #18263e; border-radius: 3px; }
+#memory-bar i { display: block; height: 100%; min-width: 3px; background: var(--blue); border-radius: 3px; transition: width 0.4s; }
+#memory-bar b { position: absolute; top: -3px; width: 2px; height: 11px; background: var(--dim); }
 
 #plan { padding: 10px 12px; margin-bottom: 12px; background: #0f1b30; border-radius: 6px; }
 #plan span { font-size: 11px; color: var(--dim); }
@@ -110,6 +115,18 @@ small { font-size: 12px; font-weight: 400; color: var(--dim); }
 #journal:empty { display: none; }
 #settings-message.bad { color: #ff8f7f; }
 .buttons { display: flex; gap: 8px; }
-.danger { display: flex; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
+.sessions { display: grid; gap: 8px; padding-top: 14px; border-top: 1px solid var(--line); }
+.sessions h3, #sessions-message { margin: 0; font-size: 13px; }
+#sessions-message:empty, #session-list:empty { display: none; }
+#sessions-message.bad { color: #ff8f7f; }
+.pair button { flex: none; }
+#session-list { display: grid; max-height: 230px; margin: 0; padding: 0; overflow: auto; list-style: none; border: 1px solid var(--line); border-radius: 6px; }
+#session-list li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; padding: 8px 8px 8px 10px; }
+#session-list li + li { border-top: 1px solid var(--line); }
+#session-list div { flex: 1 1 170px; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; font-size: 13px; }
+#session-list small { display: block; }
+#session-list button { flex: none; padding: 5px 10px; font-size: 13px; }
+.danger { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; padding-top: 14px; border-top: 1px solid var(--line); }
 .danger button { flex: none; }
+.danger small { flex: 1 1 170px; }
 @media (max-width: 800px) { body { grid-template: 50vh 50vh / 1fr; } aside { border-left: 0; border-top: 1px solid var(--line); overflow: auto; } }
