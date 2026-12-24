@@ -4,7 +4,7 @@ A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves arou
 sculpts as it likes.
 
 **Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
-painting, sculpting, lighting, saving, the text world map, and a model that decides what to do.
+painting, writing signs, sculpting, looking through its own eyes, lighting, saving, the text world map, and a model that decides what to do.
 
 ## Running it
 
@@ -45,6 +45,20 @@ read. Nothing tells the robot that it should read, only that it can.
 title and a sentence about what it shows. It gets three tries if the drawing has mistakes. Click `Painted "..."` in the log to
 see the picture. The robot remembers the title and the sentence. Using the canvas again paints over it.
 
+Walls, the floor and the ceiling work the same way with `paint_mural`: the robot chooses a surface, walks there, and is then asked for
+the picture, in the shape of the area it chose. A drawing with another shape is shown whole in the middle of the area. Plain colours and
+patterns go on at once with `paint_surface`.
+
+**Signs:** a sign hangs on a wall. As soon as it hangs, the robot is asked what to write on it, up to 50 characters, and gets three
+tries if that is too long. Using the sign later lets it change the text. The letters are made as large as fits. What every sign says is
+part of what the robot senses.
+
+**Looking:** with `look_at` the robot turns to something, from where it stands or sits, and sees it through its own eyes: a picture
+60 degrees wide, taken from its head. What it notices appears in the bubble and the log, together with the picture. It remembers what it
+noticed, not the picture. This is only offered to models that can look at pictures. LM Studio and Ollama say which ones can; for other
+servers there is a tick box in the settings. The browser draws the picture, so Holotank has to be open in a tab, which can be in
+the background. The latest 300 pictures are kept, until the environment is reset.
+
 **Sculpting:** the robot picks a spot and a size, walks there, and a lump of clay appears. It is then asked what to make of it: a
 title, a sentence about what it shows, and a list of parts. Each part is attached to another in plain words, such as "ear, on the
 head, top left, pointing up", because models are much better at that than at coordinates. Holotank works out the positions, fills
@@ -73,21 +87,24 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `conjure_object(type="picture_frame", at="north wall", picture="<svg ...>...</svg>", title="Stormy sea")` | A frame with a drawing or a pattern (`picture="damask"`). Without `picture` it gets a ready-made one |
 | `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size`, a spotlight's `target` or a frame's `picture` and `title` |
 | `remove_object(object="sofa_1")` | Make it disappear |
-| `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint on a canvas |
+| `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint on a canvas, or write on a sign |
+| `look_at(target="sofa_1")` | Look at an object, painted layer, wall, corner, `"floor"`, `"ceiling"`, `"room"` or point (`[x, y]` or `[x, y, height]`) |
 | `create_sculpture(at=[0, 2], size="medium")` | Make a lump of clay, then ask the model what to sculpt. Optional: `facing` |
 | `modify_sculpture(object="sculpture_1")` | Go back to a sculpture and ask the model what to change |
 | `paint_surface(surface="north wall", color="cream")` | Plain paint |
 | `paint_surface(surface="floor", pattern="brick", colors=["red", "cream"])` | A pattern. `colors` is optional, background first |
-| `paint_surface(surface="north wall", art="<svg ...>...</svg>", at=[2, 1.5], size=[1, 1])` | A vector drawing |
+| `paint_mural(surface="north wall")` | Go to a surface and ask the model what to draw on it. Optional: `at`, `size`, `repeat` |
 | `remove_paint(layer="window_1")`, `remove_paint(surface="north wall")` | Take off one layer, or strip back to the grid |
 | `wait(seconds=5)` | Do nothing for a while |
 | `paint_canvas(object="canvas_1", picture="<svg ...>...</svg>", title="Stormy sea")` | By hand only: paint a canvas yourself |
+| `paint_drawing(surface="north wall", picture="<svg ...>...</svg>", at=[2, 1.5], size=[1, 1], title="Window")` | By hand only: put a vector drawing on a surface yourself |
+| `write_sign(object="sign_1", text="Gone reading")` | By hand only: write on a sign yourself |
 | `shape_sculpture(object="sculpture_1", parts=[...], title="Cat", remove=["hat"])` | By hand only: sculpt it yourself, or add, change and remove parts |
 | `reset()` | Reset the environment: room, log and memory |
 | `test_block(at=[2, 2], size=[1, 1, 1])`, `clear_test_blocks()` | Testing only: temporary obstacles |
 
 **Types:** chair, armchair, sofa, stool, table, coffee_table, desk, bookcase, book, floor_lamp, table_lamp, lantern,
-spotlight, rug, potted_plant, vase, picture_frame, clock, canvas.
+spotlight, rug, potted_plant, vase, picture_frame, sign, clock, canvas.
 
 **Places for `at`:** `[x, y]`, `"north wall"`, `"north-east corner"`, `"centre"`, `"on table_1"`, `"under table_1"`,
 `"above sofa_1"`, and `"left of"`, `"right of"`, `"in front of"`, `"behind"` or `"next to"` an object. Left and right are
@@ -122,11 +139,11 @@ Patterns: stripes, checks, polka_dots, damask, floral, wood_panelling, brick, ti
 - `at` is the middle of the painted area: `[position along the wall, height]`, or `[x, y]` on the floor and ceiling. Leave
   out `at` and `size` to cover the whole surface.
 - `repeat` is the width of one repeat in metres. It works for patterns, and turns a drawing into wallpaper.
-- `name="window"` names the layer `window_1`, which then works in `move(to="window_1")` and `at="under window_1"`.
+- `name="window"`, or the `title` of a drawing, names the layer `window_1`, which then works in `move(to="window_1")` and `at="under window_1"`.
 - Drawings are cut down to shapes, gradients and text. Scripts, pictures and links are left out.
 
 The room is saved to `data/room.json` after every command and restored when the server starts. The settings are in
-`data/settings.json` and the log in `data/log.jsonl`.
+`data/settings.json`, the log in `data/log.jsonl` and pictures of what the robot looked at in `data/views`.
 
 Programs can send the same commands to `POST /api/command` as
 `{"tool": "move", "args": {"to": [3, -2]}}`; the reply arrives when the robot has finished.
@@ -143,5 +160,5 @@ Programs can send the same commands to `POST /api/command` as
 - `holotank/connections.py`: LM Studio, Ollama and OpenAI-compatible servers
 - `holotank/settings.py`: connection and model settings
 - `server.py`: web server
-- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `sculpt.js`, `mind.js`)
+- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `sculpt.js`, `sign.js`, `eyes.js`, `mind.js`)
 - `tests/`: run with `python -m pytest`

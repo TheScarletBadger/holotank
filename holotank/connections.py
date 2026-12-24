@@ -1,5 +1,6 @@
 """Talking to the model: LM Studio, Ollama, or anything that speaks the OpenAI chat format."""
 import asyncio
+import base64
 import json
 import logging
 import re
@@ -54,6 +55,7 @@ class OpenAI:
     def __init__(self, http, options):
         self.http, self.options = http, options
         self.address, self.model = options["address"], options["model"]
+        self.sees = bool(options.get("sees"))       # can the model look at pictures?
         self.name = KINDS[self.kind] if self.kind != "openai" else "the model server"
 
     async def call(self, path, body=None, timeout=QUICK):
@@ -83,9 +85,9 @@ class OpenAI:
             return re.sub(r"<[^>]+>|\s+", " ", raw).strip()[:200]
 
     async def models(self):
-        """What can be used: [{id, name, loaded, max_context, tools}], unknown details left as None."""
+        """What can be used: [{id, name, loaded, max_context, tools, sees}], unknown details left as None."""
         data = await self.call("/v1/models")
-        return [{"id": m["id"], "name": m["id"], "loaded": None, "max_context": None, "tools": None}
+        return [{"id": m["id"], "name": m["id"], "loaded": None, "max_context": None, "tools": None, "sees": None}
                 for m in data.get("data") or [] if "embed" not in m["id"]]
 
     async def prepare(self, report, before=None):
@@ -93,8 +95,13 @@ class OpenAI:
         if not self.model:
             raise ConnectionProblem("Choose a model in the settings first.", True)
 
-    async def chat(self, system, message, tools, temperature, limit):
-        data = await self.call("/v1/chat/completions", self.body(system, message, tools, temperature, limit), WAIT)
+    async def chat(self, system, message, tools, temperature, limit, picture=None):
+        """Ask the model. A picture is given as the bytes of a JPEG."""
+        body = self.body(system, message, tools, temperature, limit)
+        if picture:
+            url = f"data:image/jpeg;base64,{base64.b64encode(picture).decode()}"
+            body["messages"][-1]["content"] = [{"type": "text", "text": message}, {"type": "image_url", "image_url": {"url": url}}]
+        data = await self.call("/v1/chat/completions", body, WAIT)
         try:
             choice, usage = data["choices"][0], data.get("usage") or {}
             answer = choice["message"]
@@ -121,13 +128,15 @@ class LMStudio(OpenAI):
             return await super().models()
         return [{"id": m["key"], "name": m.get("display_name") or m["key"], "loaded": bool(m.get("loaded_instances")),
                  "max_context": m.get("max_context_length"), "tools": (m.get("capabilities") or {}).get("trained_for_tool_use"),
+                 "sees": (m.get("capabilities") or {}).get("vision"),
                  "size": m.get("size_bytes"), "quant": (m.get("quantization") or {}).get("name")}
                 for m in data["models"] if m.get("type") == "llm"]
 
     async def loaded_as(self, model):
-        """Names of the copies of a model that are in memory now."""
-        data = await self.call("/api/v1/models")
-        return [i["id"] for m in data.get("models", []) if m["key"] == model for i in m.get("loaded_instances") or []]
+        """Names of the copies of a model that are in memory now. Also finds out whether it can look at pictures."""
+        found = [m for m in (await self.call("/api/v1/models")).get("models", []) if m["key"] == model]
+        self.sees = any((m.get("capabilities") or {}).get("vision") for m in found)
+        return [i["id"] for m in found for i in m.get("loaded_instances") or []]
 
     async def prepare(self, report, before=None):
         await super().prepare(report)
@@ -188,13 +197,13 @@ class Ollama(OpenAI):
             info = details.get("model_info") or {}
             result.append({"id": m["name"], "name": m["name"], "loaded": m["name"] in running, "size": m.get("size"),
                            "max_context": next((v for k, v in info.items() if k.endswith(".context_length")), None),
-                           "tools": "tools" in can if can else None, "quant": (m.get("details") or {}).get("quantization_level")})
+                           "tools": "tools" in can if can else None, "sees": "vision" in can if can else None, "quant": (m.get("details") or {}).get("quantization_level")})
         return result
 
     async def prepare(self, report, before=None):
         await super().prepare(report)
         details = await self.call("/api/show", {"model": self.model})
-        self.thinks = "thinking" in (details.get("capabilities") or [])
+        self.thinks, self.sees = (what in (details.get("capabilities") or []) for what in ("thinking", "vision"))
         self.layers = next((v for k, v in (details.get("model_info") or {}).items() if k.endswith(".block_count")), None)
         report("Loading the model")
         await self.call("/api/chat", {"model": self.model, "messages": [], "options": self.running()}, WAIT)
@@ -205,9 +214,11 @@ class Ollama(OpenAI):
             options["num_gpu"] = round(self.options["gpu"] * (self.layers + 1))
         return options
 
-    async def chat(self, system, message, tools, temperature, limit):
+    async def chat(self, system, message, tools, temperature, limit, picture=None):
         body = super().body(system, message, tools, temperature, limit)
         del body["temperature"]
+        if picture:
+            body["messages"][-1]["images"] = [base64.b64encode(picture).decode()]
         data = await self.call("/api/chat", body | {
             "stream": False, **({"think": True} if self.thinks else {}),
             "options": self.running() | {"temperature": temperature, "num_predict": limit}}, WAIT)

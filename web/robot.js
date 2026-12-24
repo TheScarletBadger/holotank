@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { brushAt, PAINTING, STROKES } from '/paint.js';
+import { lettering, penAt, WRITING } from '/sign.js';
 
 // The robot is modelled facing +z, with its feet on y = 0. All lengths are metres.
 const HIP_X = 0.115, HIP_Y = 0.47, ANKLE_Y = 0.1, THIGH = 0.207, SHIN = 0.207;
@@ -59,7 +60,7 @@ export class Robot extends THREE.Group {
     this.lastSwing = 1;
     this.sit = this.raise = this.hold = this.read = this.glow = this.brushing = this.kneading = 0;
     this.aim = new THREE.Vector3(0, 1, 1);  // where the raised arm points, in world space
-    this.sway = this.bob = this.antennaBend = this.antennaSpeed = this.headYaw = 0;
+    this.sway = this.bob = this.antennaBend = this.antennaSpeed = this.headYaw = this.headPitch = 0;
   }
 
   buildTorso() {
@@ -209,7 +210,9 @@ export class Robot extends THREE.Group {
   setPose(p) {
     this.target = { x: p.x, z: -p.y, yaw: Math.PI - THREE.MathUtils.degToRad(p.heading), sit: p.sit };
     this.seat = p.seat;
-    if (p.gesture?.kind === 'paint' && this.gesture?.kind !== 'paint') this.began = performance.now();
+    if (p.gesture?.kind !== this.gesture?.kind) this.began = performance.now();
+    if (p.gesture?.kind === 'write') this.letters ??= lettering(p.gesture.text, p.gesture.wide, p.gesture.high);
+    else this.letters = null;
     this.gesture = p.gesture;
     const far = this.pose && Math.hypot(this.pose.x - this.target.x, this.pose.z - this.target.z) > 1;
     if (!this.pose || far) {
@@ -343,11 +346,12 @@ export class Robot extends THREE.Group {
     const reading = this.gesture?.kind === 'read', holding = reading || this.gesture?.kind === 'carry';
     if (this.gesture) this.aim.set(this.gesture.at[0], this.gesture.at[2], -this.gesture.at[1]);
     const shaping = this.gesture?.kind === 'sculpt', clay = shaping || this.gesture?.kind === 'clay';
-    this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture && !holding && !clay ? dt : -dt) / 0.45, 0, 1);
+    const looking = this.gesture?.kind === 'look';
+    this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture && !holding && !clay && !looking ? dt : -dt) / 0.45, 0, 1);
     this.kneading = THREE.MathUtils.clamp(this.kneading + (clay ? dt : -dt) / 0.45, 0, 1);
     if (clay) this.clay = this.gesture;
     this.read = THREE.MathUtils.clamp(this.read + (reading ? dt : -dt) / 0.5, 0, 1);
-    const working = this.gesture?.kind === 'paint', easel = working || this.gesture?.kind === 'brush';
+    const working = this.gesture?.kind === 'paint', writing = this.gesture?.kind === 'write', easel = working || writing || this.gesture?.kind === 'brush';
     this.brushing = THREE.MathUtils.clamp(this.brushing + (easel ? dt : -dt) / 0.4, 0, 1);
     this.brush.visible = this.palette.visible = this.brushing > 0.02;
     this.brush.scale.setScalar(Math.max(0.02, smooth(this.brushing)));
@@ -392,6 +396,10 @@ export class Robot extends THREE.Group {
           const { row, across } = brushAt(Math.min(1, (performance.now() - this.began) / 1000 / PAINTING)), wide = this.gesture.wide;
           way.x -= (across - 0.5) * wide;
           way.y += (0.5 - (row + 0.5) / STROKES) * wide * 0.75;
+        } else if (writing) {
+          const part = Math.min(1, (performance.now() - this.began) / 1000 / WRITING), { row, along } = penAt(this.letters, part), { lines, size } = this.letters;
+          way.x -= (along - 0.5) * lines[row].width;
+          way.y += ((lines.length - 1) / 2 - row) * size * 1.12 + Math.sin(part * 90) * size * 0.35;
         } else if (easel) way.y -= 0.35;   // waiting for an idea
         way.normalize();
         way.z = Math.max(way.z, 0.35);
@@ -431,8 +439,17 @@ export class Robot extends THREE.Group {
     // Look into turns, and glance around when idle.
     const idle = this.velocity.length() < 0.05 && Math.abs(this.spin) < 0.05;
     const glance = Math.sin(this.time * 0.43) * Math.sin(this.time * 0.17 + 1) * 0.3;
-    this.headYaw = damp(this.headYaw, idle ? glance * (1 - this.read * 0.8) : THREE.MathUtils.clamp(this.spin * 0.16, -0.4, 0.4), 5, dt);
-    this.head.rotation.set(Math.sin(this.time * 1.9 - 0.6) * 0.012 + smooth(this.read) * 0.3, this.headYaw, this.sway * 0.035);
+    const looking = this.gesture?.kind === 'look';
+    let up = 0, aside = 0;
+    if (looking) {      // as far as its neck goes
+      const way = this.worldToLocal(this.aim.clone());
+      way.y -= 1.15 + this.body.position.y;
+      aside = THREE.MathUtils.clamp(Math.atan2(way.x, way.z), -1.35, 1.35);
+      up = THREE.MathUtils.clamp(Math.atan2(way.y, Math.hypot(way.x, way.z)), -0.6, 0.6);
+    }
+    this.headPitch = damp(this.headPitch, up, 6, dt);
+    this.headYaw = damp(this.headYaw, looking ? aside : idle ? glance * (1 - this.read * 0.8) : THREE.MathUtils.clamp(this.spin * 0.16, -0.4, 0.4), 5, dt);
+    this.head.rotation.set(Math.sin(this.time * 1.9 - 0.6) * 0.012 + smooth(this.read) * 0.3 - this.headPitch, this.headYaw, this.sway * 0.035);
 
     this.nextBlink -= dt;
     if (this.nextBlink < -0.16) this.nextBlink = 1.8 + Math.random() * 3.5;

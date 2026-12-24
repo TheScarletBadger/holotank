@@ -60,6 +60,8 @@ button { padding: 8px 14px; font: inherit; font-weight: 600; color: #221a00; bac
 #journal figure { margin: 4px 0 8px; }
 #journal figure img { display: block; width: 100%; background: #fbf8f0; border-radius: 3px; }
 #journal .sculpted img { aspect-ratio: 4 / 3; background: #16202f; }
+#journal .seen { margin-left: 14px; }
+#journal .seen img { aspect-ratio: 4 / 3; background: #03050a; }
 #journal figcaption { margin-top: 4px; }
 #journal .action { padding-left: 14px; font-size: 13px; color: var(--blue); }
 #journal .action.busy { color: var(--dim); }
@@ -93,6 +95,9 @@ dialog::backdrop { background: rgb(0 0 0 / 0.5); }
 #settings-form label, .field { display: grid; gap: 5px; font-weight: 600; font-size: 13px; }
 #settings-form input, #settings-form select { width: 100%; font-weight: 400; }
 #settings-form input[type="range"] { padding: 0; accent-color: var(--yellow); }
+#settings-form .tick { grid-template-columns: auto 1fr; align-items: center; column-gap: 8px; }
+#settings-form .tick input { width: 16px; height: 16px; margin: 0; accent-color: var(--yellow); }
+.tick small { grid-column: 2; }
 .pair { display: flex; gap: 8px; }
 .split { display: flex; justify-content: space-between; }
 output { font-weight: 400; color: var(--dim); }

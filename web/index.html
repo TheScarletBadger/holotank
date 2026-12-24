@@ -49,6 +49,8 @@
     <label id="key-row">API key <input name="key" type="password" autocomplete="off"></label>
     <div class="field"><label for="model-select">Model</label>
       <div class="pair"><select name="model" id="model-select"></select><button type="button" id="refresh" class="quiet-button">Refresh</button></div></div>
+    <label id="sees-row" class="tick"><input name="sees" type="checkbox"> This model can look at pictures
+      <small>Then the robot can look at things through its own eyes.</small></label>
     <label>Context length <input name="context" type="number" step="1" required>
       <small><span id="context-hint"></span> <span id="context-limit"></span></small></label>
     <label id="gpu-row"><span class="split">GPU offload <output id="gpu-value"></output></span>

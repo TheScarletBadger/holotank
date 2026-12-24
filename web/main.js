@@ -1,6 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { see } from '/eyes.js';
 import { Bubble, showLog, showMind } from '/mind.js';
 import { Objects } from '/objects.js';
 import { Room } from '/room.js';
@@ -71,6 +72,11 @@ function connect() {
     if (message.type === 'mind') {
       showMind(message);
       return bubble.show(message);
+    }
+    if (message.type === 'look') {
+      const picture = see(message, { renderer, scene, camera, room, robot, objects }, (performance.now() - last) / 1000);
+      last = Math.max(last, performance.now() - 100);
+      return ws.send(JSON.stringify({ number: message.number, picture }));
     }
     robot.setPose(message.robot);
     objects.held = message.robot.gesture?.object;

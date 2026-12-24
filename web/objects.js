@@ -3,6 +3,7 @@ import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.j
 import { brushAt, drawLayer, PAINTING, rasterise, STROKES } from '/paint.js';
 import { HALF, HEIGHT, MAX_LAMPS, MAX_SPOTS } from '/room.js';
 import { grower, lump, melt } from '/sculpt.js';
+import { write, WRITING } from '/sign.js';
 
 // Every object is modelled facing +z, standing on y = 0, to the width, depth and height the server gives.
 const WOOD = '#6d4426', DARK = '#39271a', BRASS = '#c99b45', IRON = '#2b333d', CREAM = '#f3e6c8';
@@ -30,6 +31,12 @@ function slab(w, d, t, r) {
   s.lineTo(-x, -z + r).absarc(-x + r, -z + r, r, Math.PI, Math.PI * 1.5);
   return new THREE.ExtrudeGeometry(s, { depth: t - 2 * bevel, bevelSize: bevel, bevelThickness: bevel, bevelSegments: 3, curveSegments: 10 })
     .rotateX(-Math.PI / 2).translate(0, bevel, 0);
+}
+
+/** How light a colour looks, from 0 to 1. */
+function luminance(rgb) {
+  const { r, g, b } = new THREE.Color(rgb).convertLinearToSRGB();
+  return r * 0.3 + g * 0.6 + b * 0.1;
 }
 
 const lathe = (points, n = 40) => new THREE.LatheGeometry(
@@ -111,7 +118,7 @@ function titlePage(o) {
   const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), w = canvas.width = 256, h = canvas.height = Math.round(256 * o.d / o.w);
   g.fillStyle = o.rgb;
   g.fillRect(0, 0, w, h);
-  const { r, g: green, b } = new THREE.Color(o.rgb).convertLinearToSRGB(), ink = r * 0.3 + green * 0.6 + b * 0.1 > 0.6 ? '#4a3414' : '#e8c877';
+  const ink = luminance(o.rgb) > 0.6 ? '#4a3414' : '#e8c877';
   g.strokeStyle = g.fillStyle = ink;
   g.lineWidth = 4;
   g.strokeRect(16, 16, w - 32, h - 32);
@@ -411,6 +418,44 @@ const BUILD = {
     map.anisotropy = 8;
     if (o.picture?.kind === 'art' || o.picture?.kind === 'pattern') fillFrame(map, o);
     k.add(new THREE.BoxGeometry(o.w - t, o.h - t, o.d * 0.5), k.mat('#ffffff', 0.85, { map }), 0, o.h / 2, -o.d * 0.2);
+  },
+
+  /** A painted board. The letters appear as the robot writes them. */
+  sign(k, o) {
+    const board = k.mat(o.rgb, 0.55), brass = k.mat(BRASS, 0.3, { metalness: 0.7 }), bright = luminance(o.rgb) > 0.45;
+    const ink = bright ? '#1d2733' : '#fbf4e2', edge = Math.min(o.w, o.h) * 0.05;
+    k.box(o.w, o.h, o.d * 0.8, 0.03, board, 0, o.h / 2, -o.d * 0.1);
+    const page = document.createElement('canvas');
+    page.width = 1024;
+    page.height = Math.round(1024 * o.h / o.w);
+    const g = page.getContext('2d'), map = new THREE.CanvasTexture(page);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 16;
+    k.add(new THREE.PlaneGeometry(o.w, o.h), k.mat('#ffffff', 0.6, { map, transparent: true }), 0, o.h / 2, o.d * 0.3 + 0.002);
+    const line = k.mat(ink, 0.6), z = o.d * 0.3;
+    for (const s of [-1, 1]) {
+      k.box(o.w - edge * 2, 0.006, 0.004, 0.001, line, 0, o.h / 2 + s * (o.h / 2 - edge), z);
+      k.box(0.006, o.h - edge * 2, 0.004, 0.001, line, s * (o.w / 2 - edge), o.h / 2, z);
+      k.add(new THREE.SphereGeometry(0.011, 16, 10), brass, s * (o.w / 2 - edge * 2), o.h - edge * 2, z).scale.z = 0.5;
+    }
+    let shown = null, began = null;
+    const draw = part => {
+      write(g, shown, ink, part);
+      map.needsUpdate = true;
+    };
+    k.show = o => {
+      const text = o.text ?? '', first = shown === null;
+      if (text === shown) return;
+      shown = text;
+      began = first ? null : performance.now();     // by the clock, to keep up with the robot however slowly the page draws
+      if (first) draw(1);
+    };
+    k.tick = () => {
+      if (began === null) return;
+      const part = (performance.now() - began) / 1000 / WRITING;
+      draw(part);
+      if (part >= 1) began = null;
+    };
   },
 
   clock(k, o) {

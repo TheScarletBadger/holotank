@@ -48,7 +48,8 @@ export async function drawLayer(ctx, layer, scale) {
     svg = `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${pw} ${ph}">${shapes}</svg>`;
   }
   if (!layer.repeat) {
-    ctx.drawImage(await rasterise(svg, w, h, layer.whole ? 'xMidYMid slice' : 'none'), x, y, w, h);
+    const off = aspectOf(svg) * w / h;      // from before drawings were fitted to the wall, some are far from its shape
+    ctx.drawImage(await rasterise(svg, w, h, layer.whole && (off < 0.79 || off > 1.26) ? 'xMidYMid slice' : 'none'), x, y, w, h);
     return;
   }
   const tw = Math.max(2, Math.round(layer.repeat * scale)), th = Math.max(2, Math.round(layer.repeat * scale * aspectOf(svg)));

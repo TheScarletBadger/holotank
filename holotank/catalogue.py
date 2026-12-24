@@ -19,11 +19,13 @@ class Spec:
     light: bool = False       # can be switched on and off
     reads: bool = False       # holds something to read
     paints: bool = False      # can be painted on
+    writes: bool = False      # can be written on
 
     @property
     def use(self):
         """What use_object does with it, if anything."""
-        return "sit" if self.seat else "switch on or off" if self.light else "read" if self.reads else "paint a picture" if self.paints else None
+        return ("sit" if self.seat else "switch on or off" if self.light else "read" if self.reads else "paint a picture" if self.paints
+                else "write on" if self.writes else None)
 
 
 SPECS = {
@@ -44,6 +46,7 @@ SPECS = {
     "potted_plant": Spec(0.42, 0.42, 0.75, "terracotta", front=False, small=True),
     "vase": Spec(0.18, 0.18, 0.36, "sky blue", front=False, small=True),
     "picture_frame": Spec(0.8, 0.04, 0.6, "walnut", wall=True),
+    "sign": Spec(1.0, 0.04, 0.4, "cream", wall=True, writes=True),
     "clock": Spec(0.4, 0.05, 0.4, "teal", wall=True),
     "canvas": Spec(0.9, 0.7, 1.5, "oak", paints=True),      # with the easel it stands on
 }
@@ -55,7 +58,7 @@ ALIASES = {
     "couch": "sofa", "settee": "sofa", "bench": "sofa", "plant": "potted_plant", "pot_plant": "potted_plant",
     "lamp": "floor_lamp", "standing_lamp": "floor_lamp", "desk_lamp": "table_lamp", "spot_light": "spotlight",
     "shelf": "bookcase", "bookshelf": "bookcase", "shelves": "bookcase", "poem": "book", "carpet": "rug", "picture": "picture_frame",
-    "painting": "picture_frame", "easel": "canvas", "statue": "sculpture", "wall_clock": "clock", "dining_table": "table", "dining_chair": "chair",
+    "painting": "picture_frame", "easel": "canvas", "signboard": "sign", "notice": "sign", "wall_sign": "sign", "statue": "sculpture", "wall_clock": "clock", "dining_table": "table", "dining_chair": "chair",
 }
 
 COLORS = {
@@ -74,6 +77,7 @@ READY_MADE = {"sunburst": "a sunburst over hills", "shapes": "abstract shapes"}
 SIZE_WORDS = {"small": 0.8, "medium": 1.0, "large": 1.25}
 SCULPTURE_HEIGHTS = {"small": 0.4, "medium": 1.0, "large": 1.8}
 SMALL = 0.5          # sculptures up to this high can stand on tables
+MAX_TEXT = 50        # characters on a sign
 HANG_HEIGHT = 1.65   # centre of things on walls
 MAX_LAMPS = 8        # the browser draws every light for real, so there is a limit
 MAX_SPOTLIGHTS = 6

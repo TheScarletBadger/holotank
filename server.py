@@ -1,9 +1,11 @@
 """Holotank server. Run it, and the room opens in your browser. Close the terminal to stop it."""
 import argparse
 import asyncio
+import base64
 import json
 import logging
 import os
+import re
 import time
 import urllib.request
 import webbrowser
@@ -20,6 +22,7 @@ from holotank.world import ToolError, World
 WEB = Path(__file__).parent / "web"
 SAVE = Path(__file__).parent / "data" / "room.json"
 TICK = 1 / 30
+BLINK = 12           # seconds a browser gets to draw what the robot sees
 log = logging.getLogger("holotank")
 
 
@@ -29,6 +32,7 @@ class Session:
         self.world = self.load()
         self.clients = set()
         self.shown_paint = self.world.paint_version
+        self.views, self.looks = {}, 0      # pictures asked of the browser: {number: future}, and how many so far
         self.lock = asyncio.Lock()  # one command at a time; later ones wait their turn
 
     def load(self):
@@ -67,6 +71,33 @@ class Session:
                 await asyncio.wait_for(ws.send_json(message), 1)
             except (ConnectionError, RuntimeError, asyncio.TimeoutError):
                 self.clients.discard(ws)
+
+    async def look(self, view):
+        """What the robot sees, as a JPEG drawn by an open browser page. None if there is no page to draw it."""
+        if not self.clients:
+            return None
+        self.looks = number = self.looks + 1
+        self.views[number] = drawn = asyncio.get_running_loop().create_future()
+        try:
+            await self.broadcast({"type": "look", "number": number, **view})
+            return await asyncio.wait_for(drawn, BLINK)
+        except asyncio.TimeoutError:
+            log.warning("No browser page sent a picture of what the robot sees.")
+            return None
+        finally:
+            del self.views[number]
+
+    def seen(self, text):
+        """A message from a browser page: the picture it was asked for."""
+        try:
+            message = json.loads(text)
+            drawn = self.views.get(message["number"])
+            head, _, data = message["picture"].partition(",")
+            picture = base64.b64decode(data, validate=True)
+        except (ValueError, KeyError, TypeError, AttributeError):
+            return
+        if drawn and not drawn.done() and head == "data:image/jpeg;base64" and picture.startswith(b"\xff\xd8"):
+            drawn.set_result(picture)
 
     async def run(self, name, args):
         async with self.lock:
@@ -207,10 +238,21 @@ async def socket(request):
         async for message in ws:
             if message.type == WSMsgType.ERROR:
                 break
+            if message.type == WSMsgType.TEXT:
+                session.seen(message.data)
     finally:
         session.clients.discard(ws)
         log.info("Browser disconnected")
     return ws
+
+
+async def view(request):
+    """A picture of something the robot looked at."""
+    name = request.match_info["name"]
+    file = request.app[MIND].views / name
+    if not re.fullmatch(r"\d+-\d+\.jpg", name) or not file.is_file():
+        raise web.HTTPNotFound
+    return web.FileResponse(file)
 
 
 async def index(_):
@@ -223,7 +265,7 @@ def make_app(save_file=SAVE):
     app[MIND] = Mind(app[SESSION], Path(save_file).parent)
     app.add_routes([web.get("/", index), web.get("/ws", socket), web.get("/api/state", state), web.post("/api/command", command),
                     web.get("/api/settings", settings), web.post("/api/settings", settings), web.post("/api/models", models),
-                    web.post("/api/mind", run_mind), web.static("/", WEB)])
+                    web.post("/api/mind", run_mind), web.get("/views/{name}", view), web.static("/", WEB)])
 
     async def stop_thinking(app):
         await app[MIND].close()

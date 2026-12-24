@@ -16,7 +16,7 @@ DEFAULTS = {
     "servers": {
         "lmstudio": {"address": "http://127.0.0.1:1234", "model": "", "context": 16384, "gpu": 1.0, "key": ""},
         "ollama": {"address": "http://127.0.0.1:11434", "model": "", "context": 16384, "gpu": 1.0, "key": ""},
-        "openai": {"address": "", "model": "", "context": 32768, "gpu": 1.0, "key": ""},
+        "openai": {"address": "", "model": "", "context": 32768, "gpu": 1.0, "key": "", "sees": False},
     },
 }
 MIN_CONTEXT, MAX_CONTEXT = 4096, 2_000_000
@@ -89,6 +89,8 @@ class Settings:
                 server["key"] = str(changes["key"]).strip()
             server["model"] = str(changes.get("model", server["model"]))
             server["context"] = int(number(changes.get("context", server["context"]), "Context length", MIN_CONTEXT, MAX_CONTEXT))
+            if "sees" in server:        # the other kinds of server say so themselves
+                server["sees"] = changes.get("sees", server["sees"]) is True
             server["gpu"] = round(float(number(changes.get("gpu", server["gpu"]), "GPU offload", 0, 1)), 2)
         return data
 

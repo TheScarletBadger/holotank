@@ -60,6 +60,8 @@ class Layer:
     pattern: str = ""
     repeat: float = 0.0      # metres, 0 = drawn once
     art: str = ""
+    title: str | None = None    # of a drawing, with what it shows
+    about: str | None = None
 
     def covers(self, other):
         """Does this hide everything under it in the other layer's area?"""
@@ -77,13 +79,17 @@ class Layer:
                 "y": round(y - self.h / 2, 4), "w": self.w, "h": self.h, "whole": self.whole, "pattern": self.pattern,
                 "colors": [COLORS.get(c, c) for c in self.colors], "repeat": self.repeat, "art": self.art}
 
-    def describe(self):
+    def looks(self):
+        """What is painted, in a few words."""
         if self.kind == "color":
-            what = f"{self.colors[0]} paint"
-        elif self.kind == "pattern":
-            what = f"{listed(self.colors)} {self.pattern.replace('_', ' ')}"
-        else:
-            what = "drawing" + (f" repeated every {self.repeat:g} m" if self.repeat else "")
+            return f"{self.colors[0]} paint"
+        if self.kind == "pattern":
+            return f"{listed(self.colors)} {self.pattern.replace('_', ' ')}"
+        return ("drawing" + (f' "{self.title}"' if self.title else "") + (f" ({self.about})" if self.about else "")
+                + (f" repeated every {self.repeat:g} m" if self.repeat else ""))
+
+    def describe(self):
+        what = self.looks()
         if self.whole:
             return f"{what} covering the whole {self.surface}"
         return f"{what} on the {self.surface} at [{self.u:.1f}, {self.v:.1f}], {self.w:.1f} x {self.h:.1f} m".replace("-0.0", "0.0")
@@ -112,7 +118,7 @@ def pattern_name(value):
     name = re.sub(r"[\s-]+", "_", str(value).strip().lower())
     name = PATTERN_ALIASES.get(name, name)
     if name not in PATTERNS:
-        raise ToolError(f'There is no pattern called "{value}". Patterns: {", ".join(PATTERNS)}. Draw anything else with art.')
+        raise ToolError(f'There is no pattern called "{value}". Patterns: {", ".join(PATTERNS)}. For anything else use paint_mural, and draw it yourself.')
     return name
 
 
@@ -125,6 +131,8 @@ ALLOWED = SHAPES | {"svg", "g", "defs", "linearGradient", "radialGradient", "sto
 OWN_COLORS = {k: v for k, v in COLORS.items() if k not in {
     "white", "grey", "black", "red", "coral", "orange", "yellow", "lime", "green", "teal", "turquoise", "blue", "navy",
     "purple", "pink", "magenta", "brown", "gold", "beige", "lavender"}}
+MEASURES = {"r", "rx", "ry", "cx", "cy", "x1", "x2", "y1", "y2", "x", "y", "width", "height"}
+MEASURE = re.compile(r"\s*([-+]?(\d+\.?\d*|\.\d+)(e[-+]?\d+)?\s*(px|pt|pc|mm|cm|in|em|ex|rem|%)?|auto|inherit)\s*", re.I)
 OUTSIDE = re.compile(r"url\(\s*['\"]?\s*(?!['\"]?\s*#)|javascript:|expression\(|@|\\", re.I)
 
 
@@ -197,6 +205,9 @@ def _clean(element, left_out, depth=0):
         if plain.lower().startswith("on") or OUTSIDE.search(value) or (plain == "href" and not value.startswith("#")):
             left_out.add(plain)
             continue
+        if tag in ("circle", "ellipse", "rect", "line") and plain in MEASURES and not MEASURE.fullmatch(value):
+            # A browser would leave the shape out without a word.
+            raise ToolError(f'A {tag} in the SVG has {plain}="{value[:40]}", which isn\'t a number. Check the quotes around it.')
         if plain in ("fill", "stroke", "stop-color", "color"):
             value = OWN_COLORS.get(value.strip().lower().replace("_", " "), value)
         clean.set(plain, value)

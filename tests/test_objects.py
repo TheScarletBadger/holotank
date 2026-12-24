@@ -308,7 +308,7 @@ def test_the_room_says_what_can_be_used(world):
     for kind, at in (("vase", [3, 3]), ("sofa", [0, 2]), ("bookcase", "north wall"), ("floor_lamp", [-3, 0]), ("chair", [3, 0])):
         conjure(world, type=kind, at=at)
     assert "CAN BE USED sofa_1, chair_1 (sit); bookcase_1 (read); floor_lamp_1 (switch on or off)." in world.describe()
-    refuse(world, 'use_object(object="vase_1")', "bookcases and canvases can", "sofa_1, bookcase_1")
+    refuse(world, 'use_object(object="vase_1")', "bookcases, canvases and signs can", "sofa_1, bookcase_1")
 
 
 def test_books_are_saved_and_old_shelves_become_bookcases(world):
@@ -466,3 +466,76 @@ def test_a_canvas_is_painted_from_the_front(world):
     conjure(world, type="canvas", at=[0, 4], facing="north")
     world.put(replace(world.items["canvas_1"], y=4.6))
     refuse(world, 'use_object(object="canvas_1")', "Can't get to the front of canvas_1")
+
+
+# ---- signs and looking --------------------------------------------------------------------
+
+
+def test_a_sign_is_written_on_when_it_hangs_and_again_by_using_it(world):
+    text = run(world, 'conjure_object(type="sign", at="north wall", color="teal")')
+    assert text == "Conjured sign_1 (teal sign, blank) on the north wall at [0.0, 5.0]."
+    assert world.awaiting() == {"sign": "sign_1"} and world.gesture["kind"] == "brush"         # walked up to it by itself
+    assert world.pos == pytest.approx((0, 4), abs=0.15) and world.heading == pytest.approx(0)
+    refuse(world, f'write_sign(object="sign_1", text="{"x" * 51}")', "51 characters", "at most 50")
+    refuse(world, 'write_sign(object="sign_1", text="  ")', "no text")
+    assert world.awaiting() and not world.items["sign_1"].text         # still there, for another try
+    finish, kinds = tools.start(world, "write_sign", {"object": "sign_1", "text": ' My "quiet"\ncorner '}), []
+    while world.moving:
+        world.step(1 / 20)
+        kinds.append((world.gesture or {}).get("kind"))
+    assert finish() == 'Wrote on sign_1, on the north wall at [0.0, 5.0]. It now says: My "quiet" corner'
+    assert kinds.count("write") > 50 and kinds[-1] is None and not world.awaiting()
+    assert "- sign_1: teal sign reading \"My 'quiet' corner\", 1.0 m wide, 0.4 m high, on the north wall" in world.describe()
+    assert "sign_1 (write on)" in world.describe() and world.snapshot()["objects"][0]["text"] == 'My "quiet" corner'
+    assert World.from_dict(json.loads(json.dumps(world.to_dict()))).items == world.items
+    run(world, 'move(to=[0, 0])')
+    assert run(world, 'use_object(object="sign_1")') == "At sign_1 with a brush." and world.awaiting() == {"sign": "sign_1"}
+    assert run(world, f'write_sign(object="sign_1", text="{"y" * 50}")').startswith("Reworded sign_1")
+    refuse(world, f'write_sign(object="sign_1", text="{"y" * 50}")', "already says that")
+    run(world, 'modify_object(object="sign_1", color="red", at="east wall")')
+    assert world.items["sign_1"].text == "y" * 50 and world.items["sign_1"].wall == "east"
+
+
+def test_signs_only_hang_on_walls_and_are_asked_for_their_text(world):
+    refuse(world, 'conjure_object(type="sign", at=[0, 0])', "hangs on a wall")
+    refuse(world, 'conjure_object(type="sign", at="north wall", text="Hello")', "You are asked what to write")
+    conjure(world, type="vase", at=[3, 3])
+    refuse(world, 'write_sign(object="vase_1", text="Hello")', "isn't a sign")
+    run(world, 'conjure_object(type="sign", at="north wall")')
+    run(world, "move(to=[0, 0])")
+    assert not world.awaiting() and world.gesture is None
+
+
+@pytest.mark.parametrize("target,name,at", [
+    ("table_1", "table_1", (0, 3)), ("the table", "table_1", (0, 3)), ("north wall", "the north wall", (0, 5)), ("clock", "clock_1", (4.975, 0)),
+    ("color_1", "color_1", (-5, 2)), ("south-west corner", "the south-west corner", (-5, -5)), ("east", "the east side of the room", (3, 0)),
+    ([2, 1], "[2.0, 1.0]", (2, 1)), ([2, 1, 3], "[2.0, 1.0, 3.0]", (2, 1))])
+def test_looking_at_things(world, target, name, at):
+    conjure(world, type="table", at=[0, 3])
+    conjure(world, type="clock", at="east wall")
+    run(world, 'paint_surface(surface="west wall", color="teal", at=[2, 2], size=[1, 1])')
+    run(world, "move(to=[0, 0], face=\"south\")")
+    finish = tools.start(world, "look_at", {"target": target})
+    while world.moving:
+        world.step(1 / 20)
+    view = world.awaiting()["view"]
+    assert finish() == f"Looked at {name}." and view["name"] == name and view["eye"] == [0, 0, 1.15] and world.pos == (0, 0)
+    assert view["heading"] == pytest.approx(math.degrees(math.atan2(*at)) % 360, abs=0.02) == pytest.approx(world.heading, abs=0.02)
+    assert world.gesture["kind"] == "look" and world.gesture["at"][:2] == pytest.approx(at, abs=0.001)
+    run(world, "wait(seconds=1)")
+    assert not world.awaiting() and world.gesture is None
+
+
+def test_looking_up_down_and_from_a_seat(world):
+    assert run(world, 'look_at(target="floor")') and world.looking["pitch"] == pytest.approx(-37.5, abs=0.1)
+    assert run(world, 'look_at(target="ceiling")') and world.looking["pitch"] == pytest.approx(62.2, abs=0.1)
+    run(world, "look_at(target=[0, 0, 4])")
+    assert world.looking["pitch"] == 90 and world.looking["heading"] == world.heading
+    conjure(world, type="stool", at=[2, 2], facing="south")
+    run(world, 'use_object(object="stool_1")')
+    heading = world.heading
+    run(world, 'look_at(target="north wall")')
+    assert world.sitting == "stool_1" and world.heading == heading and world.looking["heading"] > 270     # only its head turns
+    assert world.looking["eye"][2] == pytest.approx(1.15 + world.pose()["seat"] - 0.41, abs=0.002)
+    refuse(world, 'look_at(target="banana")', 'nothing called "banana"')
+    refuse(world, "look_at(target=[0, 0, 9])", "target must be")

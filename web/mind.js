@@ -35,8 +35,8 @@ export class Bubble {
     this.head = new THREE.Vector3();
   }
 
-  show({ state, reading, painting, sculpting, bubble }) {
-    this.busy = state === 'planning' || reading || painting === 'composing' || sculpting === 'composing';
+  show({ state, reading, looking, painting, writing, sculpting, bubble }) {
+    this.busy = state === 'planning' || reading || looking || [painting, writing, sculpting].includes('composing');
     const id = bubble?.id ?? null;
     if (id === this.latest) return;
     // Something that was already there when the page opened is not news.
@@ -129,6 +129,16 @@ function painted({ picture, title, about }) {
   return box;
 }
 
+/** What the robot saw when it looked at something. */
+function seen(name, of) {
+  const box = make('figure', 'seen'), image = make('img');
+  image.src = `/views/${name}`;
+  image.alt = of;
+  image.addEventListener('error', () => box.remove());      // only the latest pictures are kept
+  box.append(image);
+  return box;
+}
+
 /** One of the robot's sculptures. The picture is only made once someone wants to see it. */
 function sculpted(sculpture) {
   const box = make('figure', 'sculpted'), image = make('img');
@@ -153,19 +163,21 @@ function draw(entry) {
   const box = make('article', 'turn');
   const actions = entry.actions.length ? entry.actions : [{ result: entry.said || entry.thought || 'Did nothing', ok: true }];
   actions.forEach((action, i) => {
-    const { poem, thought, painting, sculpture } = action;
-    if (thought && !poem) box.append(make('p', 'thought', thought));       // from before the robot made plans
+    const { poem, thought, painting, sign, sculpture, view } = action;
+    if (thought && !poem && !view) box.append(make('p', 'thought', thought));       // from before the robot made plans
     const finished = action.tool === 'finish_plan' && action.ok;
     const kind = finished ? 'finished' : action.ok === false ? 'failed' : action.ok ? 'done' : 'busy';
     const text = finished ? `Plan ended. ${action.result}` : action.result ?? action.tool.replaceAll('_', ' ');
     const more = i ? [] : [['Reasoning', entry.reasoning]];
     if (painting) more.unshift([painting.title ?? 'Painting', painted(painting)], ['Reasoning while painting', action.reasoning]);
+    if (sign) more.unshift(['Reasoning while writing', action.reasoning]);
     if (sculpture) {
       more.unshift([sculpture.title ?? 'Sculpture', sculpted(sculpture)], ['Parts', sculpture.parts.join(', ')], ['Reasoning while sculpting', action.reasoning]);
     }
     if (poem) more.unshift([`${poem.title}, by ${poem.author}`, poem.text]);
     box.append(opening(`action ${kind}`, text, more, action.tool ? call(action) : ''));
-    if (thought && poem) box.append(opening('thought on-text', thought, [['Reasoning', action.reasoning]], 'Show how it got there'));
+    if (view) box.append(seen(view, action.result));
+    if (thought && (poem || view)) box.append(opening('thought on-text', thought, [['Reasoning', action.reasoning]], 'Show how it got there'));
   });
   return box;
 }
@@ -215,10 +227,11 @@ let running = false;
 
 export function showMind(mind) {
   running = mind.running;
-  const winding = !running && !mind.reading && !mind.painting && !mind.sculpting && mind.state !== 'paused' && mind.state !== 'loading';
+  const doing = mind.reading ? 'Reading' : mind.looking ? 'Looking' : mind.painting ? 'Painting' : mind.writing ? 'Writing' : mind.sculpting ? 'Sculpting' : '';
+  const winding = !running && !doing && mind.state !== 'paused' && mind.state !== 'loading';
   $('run').textContent = running ? 'Pause' : 'Start';
   $('run').classList.toggle('quiet-button', running);
-  $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || (mind.reading ? 'Reading' : mind.painting ? 'Painting' : mind.sculpting ? 'Sculpting' : STATES[mind.state]);
+  $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || doing || STATES[mind.state];
   $('state').dataset.state = mind.state;
   $('model-name').textContent = mind.model || 'No model chosen';
   $('plan').hidden = !mind.plan;
@@ -279,7 +292,7 @@ async function findModels() {
   models = reply.ok ? reply.models : [];
   if (!reply.ok) say(reply.message, true);
   else if (!models.length) say('That server has no chat models yet.', true);
-  const options = models.map(m => new Option([m.name, m.quant, size(m.size), m.loaded && 'loaded', m.tools === false && 'no tool use']
+  const options = models.map(m => new Option([m.name, m.quant, size(m.size), m.loaded && 'loaded', m.sees && 'can see', m.tools === false && 'no tool use']
     .filter(Boolean).join(', '), m.id));
   if (wanted && !models.some(m => m.id === wanted)) options.unshift(new Option(`${wanted}${reply.ok ? ' (not on this server)' : ''}`, wanted));
   if (!wanted) options.unshift(new Option('Choose a model', ''));
@@ -298,6 +311,8 @@ function fill(kind) {
   field('gpu').value = Math.round(server.gpu * 100);
   $('key-row').hidden = kind !== 'openai';
   $('gpu-row').hidden = kind === 'openai';
+  $('sees-row').hidden = kind !== 'openai';
+  field('sees').checked = Boolean(server.sees);
   $('context-hint').textContent = kind === 'openai'
     ? 'Enter what the server uses. It can\'t be set from here, but it decides how much the robot remembers.'
     : 'More lets the robot remember further back, but uses more memory. Changing it reloads the model.';
@@ -335,6 +350,7 @@ form.addEventListener('submit', async event => {
   const kind = field('kind').value;
   const server = { address: field('address').value, model: field('model').value, context: field('context').valueAsNumber, gpu: field('gpu').value / 100 };
   if (field('key').value) server.key = field('key').value;
+  if (kind === 'openai') server.sees = field('sees').checked;
   if (!server.model) return say('Choose a model first.', true);
   try {
     const reply = await ask('/api/settings', { kind, temperature: Number(field('temperature').value), servers: { [kind]: server } });

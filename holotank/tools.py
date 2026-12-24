@@ -11,7 +11,7 @@ import random
 import re
 from dataclasses import replace
 
-from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SCULPTURES, MAX_SPOTLIGHTS, READY_MADE, SCULPTURE, SCULPTURE_HEIGHTS,
+from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SCULPTURES, MAX_SPOTLIGHTS, MAX_TEXT, READY_MADE, SCULPTURE, SCULPTURE_HEIGHTS,
                         SIZE_WORDS, SPECS, label)
 from .paint import (MAX_LAYERS, PATTERNS, Layer, clean_svg, listed, pattern_name, surface_name, surface_size)
 from .placement import (as_kind, as_name, as_point, corner_name, corner_point, find_item, find_layer, heading_to, is_number,
@@ -19,7 +19,7 @@ from .placement import (as_kind, as_name, as_point, corner_name, corner_point, f
 from .poems import pick
 from .sculpt import WIDEST, build, change, complete, dimensions, read_parts, scale_for
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
-                    facing as facing_text, fmt, point)
+                    facing as facing_text, fmt, point, seat_height)
 
 NO_FACING = "A spotlight has no facing, so that was ignored. Aim it with target, such as target=[0, 2]."
 NO_TARGET = "Only a spotlight has a target, so that was ignored."
@@ -28,6 +28,8 @@ IN_PARTS = "The colours of a sculpture are in its parts. Change those with modif
 PAINT_BY_USING = "A canvas gets its picture when you use it, so picture and title were ignored."
 COVERS = ("red", "teal", "mustard", "navy", "terracotta", "green")     # books in a bookcase
 PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.js is a little shorter
+EYES = 1.15                 # height of its eyes when it stands
+WRITE_TIME = 3.2            # seconds to write on a sign. WRITING in web/sign.js is a little shorter
 LUMP = (0.55, 0.45)         # width and height of a lump of clay, compared to the height of the finished sculpture
 HIGHEST = 2.5               # a sculpture can grow to this when parts are added
 PAINT_REACH = 1.0           # the robot paints from this close to a surface
@@ -355,7 +357,10 @@ def conjure_object(world, type, at=None, facing=None, color=None, size=None, tar
         item = place(world, item, at, facing, (), notes)
     phases_for = replace(item, id=world.new_id(kind))
     aside = step_aside(world, [item]) is not None
-    world.begin(change_room(world, [phases_for], middle(item), lambda: world.put(phases_for)))
+    phases = change_room(world, [phases_for], middle(item), lambda: world.put(phases_for))
+    if spec.writes:         # and straight on to writing on it
+        phases += at_the_sign(world, phases_for)[0] + [("wait", 0.5)]
+    world.begin(phases)
     return lambda: (f"Conjured {phases_for.id} ({world.name(item)}{world.contents(item)}) {world.where(item)}."
                     + (f" Stepped aside to {point(world.pos)} to make room." if aside else "") + "".join(f" {n}" for n in notes))
 
@@ -456,7 +461,7 @@ def approach(world, item):
 
 
 def use_object(world, object):
-    """Sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint a picture on a canvas."""
+    """Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint a picture on a canvas, or write on a sign."""
     item = find_item(world, object, "object")
     if item.spec.seat:
         return sit_on(world, item)
@@ -464,11 +469,14 @@ def use_object(world, object):
         return read_from(world, item)
     if item.spec.paints:
         return stand_at(world, item)
+    if item.spec.writes:
+        world.begin(at_the_sign(world, item)[0] + [("wait", 0.5)])
+        return lambda: f"At {item.id} with a brush."
     if item.kind == "sculpture":
         raise ToolError(f"{item.id} is there to look at. Change it with modify_sculpture.")
     if not item.spec.light:
         usable = [i.id for i in world.items.values() if i.spec.use]
-        raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases and canvases can. In the room: {', '.join(usable) or 'none'}.")
+        raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases, canvases and signs can. In the room: {', '.join(usable) or 'none'}.")
 
     def switch():
         now = world.items[item.id]
@@ -554,6 +562,39 @@ def paint_canvas(world, object, picture, title=None, about=None):
     name = f'"{painted.title}"' if painted.title else "a picture"
     return lambda: (f"Painted {name} on {item.id}."
                     + (f" Left out of the drawing: {', '.join(left_out)}." if left_out else ""))
+
+
+def at_the_sign(world, item):
+    """Phases for going to a sign and getting ready to write on it, and the gesture of writing."""
+    along = item.x if item.wall in ("north", "south") else item.y
+    path, heading, _ = reach_surface(world, f"{item.wall} wall", (along, item.z + item.h / 2, item.w, item.h))
+    ready = {"kind": "brush", "at": [round(v, 3) for v in middle(item)], "wide": item.w, "high": item.h}
+
+    def pick_up():
+        world.signing, world.gesture = item.id, ready
+    return walk(world, path, heading) + [("do", pick_up)], ready | {"kind": "write"}
+
+
+def write_sign(world, object, text):
+    """Write on a sign, in place of what was there."""
+    item = find_item(world, object, "object")
+    if not item.spec.writes:
+        raise ToolError(f"{item.id} isn't a sign.")
+    text = " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+    if not text:
+        raise ToolError("There was no text to write.")
+    if len(text) > MAX_TEXT:
+        raise ToolError(f"That is {len(text)} characters, and a sign holds at most {MAX_TEXT}. Say it in fewer.")
+    if text == item.text:
+        raise ToolError(f"{item.id} already says that.")
+    phases, writing = at_the_sign(world, item)
+    written = replace(item, text=text)
+
+    def write():
+        world.gesture = writing | {"text": text}
+        world.put(written)
+    world.begin(phases + [("wait", 0.4), ("do", write), ("wait", WRITE_TIME), ("do", world.put_down)])
+    return lambda: f"{'Reworded' if item.text else 'Wrote on'} {item.id}, {world.where(item)}. It now says: {text}"
 
 
 def clay(item, kind, **more):
@@ -700,8 +741,8 @@ def sit_on(world, seat):
     return lambda: f"Sat down on {seat.id} at {point(world.pos)}, facing {facing_text(world.heading)}."
 
 
-def go_and_paint(world, surface, area, action):
-    """Phases for walking within reach of an area (u, v, w, h) of a surface, facing it, and painting."""
+def reach_surface(world, surface, area):
+    """How to get within reach of an area (u, v, w, h) of a surface: the path, the way to face, and the point to raise an arm to."""
     u, v, w, h = area
     wall = surface.split()[0] if surface.endswith("wall") else None
     nx, ny = WALLS[wall] if wall else (0, 0)
@@ -731,36 +772,65 @@ def go_and_paint(world, surface, area, action):
     if wall:
         spot = min(max(along(end), u - w / 4), u + w / 4)
         target = (nx * HALF + abs(ny) * spot, ny * HALF + abs(nx) * spot, min(max(v, 0.3), 3.2))
-        heading = bearing(end, target[:2])
-    else:
-        spot = (min(max(end[0], u - w / 4), u + w / 4), min(max(end[1], v - h / 4), v + h / 4))
-        close = math.dist(end, spot) < 0.5
-        a = math.radians(world.heading)
-        target = (end[0] + math.sin(a) * 0.8, end[1] + math.cos(a) * 0.8) if close else spot
-        heading = None if close else bearing(end, spot)
-        target = (*target, 0.0 if surface == "floor" else HEIGHT)
+        return path, bearing(end, target[:2]), target
+    spot = (min(max(end[0], u - w / 4), u + w / 4), min(max(end[1], v - h / 4), v + h / 4))
+    close = math.dist(end, spot) < 0.5
+    a = math.radians(world.heading)
+    target = (end[0] + math.sin(a) * 0.8, end[1] + math.cos(a) * 0.8) if close else spot
+    return path, None if close else bearing(end, spot), (*target, 0.0 if surface == "floor" else HEIGHT)
+
+
+def go_and_paint(world, surface, area, action):
+    """Phases for walking within reach of an area of a surface, facing it, and painting."""
+    path, heading, target = reach_surface(world, surface, area)
     return walk(world, path, heading) + gesture(world, "conjure", target, action, 0.55, 1.9)
 
 
-def paint_surface(world, surface, color=None, pattern=None, colors=None, art=None, at=None, size=None, repeat=None, name=None):
-    """Add a layer of colour, a pattern or a vector drawing to a wall, the floor or the ceiling."""
+def paintable(world, surface, at, size, repeat, ratio=None):
+    """The area of a surface that is meant: its name, (u, v, w, h), whether that is all of it, the repeat in metres, and a note.
+    ratio is the height of a drawing compared to its width, once there is one."""
     surface = surface_name(surface)
     full_w, full_h = surface_size(surface)
     is_wall = surface.endswith("wall")
     if len(world.paint) >= MAX_LAYERS:
         raise ToolError(f"There are already {MAX_LAYERS} layers of paint. Remove some first.")
-    if art is not None and (pattern is not None or color is not None or colors is not None):
-        raise ToolError("Use art on its own: its colours go inside the drawing. Paint a background first as its own layer.")
-    if art is None and pattern is None and color is None:
-        raise ToolError('Say what to paint: color="cream", pattern="stripes" or art="<svg ...>...</svg>".')
+    if repeat is not None and (not is_number(repeat) or not 0.05 <= repeat <= full_w):
+        raise ToolError("repeat is the width of one repeat in metres, from 0.05 to 10.")
+    step = float(repeat or 0)
+    if at is None and size is None:
+        return surface, (0.0, HEIGHT / 2 if is_wall else 0.0, full_w, full_h), True, step, ""
+    if step:
+        ratio = None
+    if size is None:
+        if ratio is None:
+            raise ToolError("Give a size too, as [width, height] in metres, or leave out at to cover the whole surface.")
+        size = min(1.0, full_h / ratio)
+    if is_number(size) and ratio:
+        size = [size, size * ratio]
+    if not (isinstance(size, (list, tuple)) and len(size) == 2 and all(map(is_number, size))):
+        raise ToolError("size must be [width, height] in metres" + (", or just the width." if ratio else "."))
+    w, h = map(float, size)
+    if not (0.02 <= w <= full_w + 1e-6 and 0.02 <= h <= full_h + 1e-6):
+        raise ToolError(f"size [{w:g}, {h:g}] doesn't fit the {surface}, which is {full_w:g} x {full_h:g} m.")
+    if at is None or isinstance(at, str) and as_name(at) in ("centre", "center", "middle"):
+        at = [0, HEIGHT / 2] if is_wall else [0, 0]
+    if is_wall:
+        if not (isinstance(at, (list, tuple)) and len(at) == 2 and all(map(is_number, at)) and abs(at[0]) <= HALF and 0 <= at[1] <= HEIGHT):
+            raise ToolError("On a wall, at is [position along the wall from -5 to 5, height from 0 to 4], for the middle of the painted area.")
+        u, v = map(float, at)
+    else:
+        u, v = as_point(at, "at")
+    whole = w >= full_w - 0.01 and h >= full_h - 0.01 and abs(u) < 0.01 and abs(v - (HEIGHT / 2 if is_wall else 0)) < 0.01
+    low, high = (0, HEIGHT) if is_wall else (-HALF, HALF)
+    over = abs(u) + w / 2 > HALF + 0.005 or v - h / 2 < low - 0.005 or v + h / 2 > high + 0.005
+    return surface, (u, v, w, h), whole, step, " Part of it goes past the edge and is cut off." if over else ""
 
-    kind, base, ratio, chosen, note = "color", "color", None, (), ""
-    if art is not None:
-        art, ratio, left_out = clean_svg(art)
-        kind, base = "art", "art"
-        if left_out:
-            note = f" Left out of the drawing: {', '.join(left_out)}."
-    elif pattern is not None:
+
+def paint_surface(world, surface, color=None, pattern=None, colors=None, at=None, size=None, repeat=None, name=None):
+    """Add a layer of colour or a pattern to a wall, the floor or the ceiling."""
+    if pattern is None and color is None:
+        raise ToolError('Say what to paint: color="cream" or pattern="stripes". To draw something of your own, use paint_mural.')
+    if pattern is not None:
         kind = base = "pattern"
         pattern = base = pattern_name(pattern)
         given = [colors] if isinstance(colors, str) else colors if colors is not None else [color] if color is not None else []
@@ -769,56 +839,72 @@ def paint_surface(world, surface, color=None, pattern=None, colors=None, art=Non
             raise ToolError(f"{pattern} takes {'one colour' if len(usual) == 1 else f'up to {len(usual)} colours'}, "
                             f"such as colors={list(usual)}. The first is the background.")
         chosen = tuple(pick_color(c) for c in given) + usual[len(given):]
+        repeat = PATTERNS[pattern].repeat if repeat is None else repeat
     else:
+        kind = base = "color"
         if colors is not None:
             raise ToolError('colors goes with a pattern. For plain paint use color="cream".')
+        if repeat is not None:
+            raise ToolError("Plain paint doesn't repeat. Use repeat with a pattern.")
         chosen = (pick_color(color),)
     if name is not None:
-        base = re.sub(r"[^a-z0-9]+", "_", str(name).lower()).strip("_")[:30]
-        base = re.sub(r"_\d+$", "", base)
-        if not base or base.isdigit():
+        base = layer_name(name)
+        if not base:
             raise ToolError('name must be a word or two, such as "window".')
-
-    if repeat is not None:
-        if kind == "color":
-            raise ToolError("Plain paint doesn't repeat. Use repeat with a pattern or art.")
-        if not is_number(repeat) or not 0.05 <= repeat <= full_w:
-            raise ToolError("repeat is the width of one repeat in metres, from 0.05 to 10.")
-    step = float(repeat) if repeat is not None else PATTERNS[pattern].repeat if kind == "pattern" else 0.0
-
-    whole = at is None and size is None
-    if whole:
-        u, v, w, h = 0.0, HEIGHT / 2 if is_wall else 0.0, full_w, full_h
-    else:
-        if size is None:
-            if kind != "art" or step:
-                raise ToolError("Give a size too, as [width, height] in metres, or leave out at to cover the whole surface.")
-            size = min(1.0, full_h / ratio)
-        if is_number(size) and ratio and not step:
-            size = [size, size * ratio]
-        if not (isinstance(size, (list, tuple)) and len(size) == 2 and all(map(is_number, size))):
-            raise ToolError("size must be [width, height] in metres" + (", or just the width." if kind == "art" else "."))
-        w, h = map(float, size)
-        if not (0.02 <= w <= full_w + 1e-6 and 0.02 <= h <= full_h + 1e-6):
-            raise ToolError(f"size [{w:g}, {h:g}] doesn't fit the {surface}, which is {full_w:g} x {full_h:g} m.")
-        if at is None or isinstance(at, str) and as_name(at) in ("centre", "center", "middle"):
-            at = [0, HEIGHT / 2] if is_wall else [0, 0]
-        if is_wall:
-            if not (isinstance(at, (list, tuple)) and len(at) == 2 and all(map(is_number, at)) and abs(at[0]) <= HALF and 0 <= at[1] <= HEIGHT):
-                raise ToolError("On a wall, at is [position along the wall from -5 to 5, height from 0 to 4], for the middle of the painted area.")
-            u, v = map(float, at)
-        else:
-            u, v = as_point(at, "at")
-        whole = w >= full_w - 0.01 and h >= full_h - 0.01 and abs(u) < 0.01 and abs(v - (HEIGHT / 2 if is_wall else 0)) < 0.01
-        low, high = (0, HEIGHT) if is_wall else (-HALF, HALF)
-        if abs(u) + w / 2 > HALF + 0.005 or v - h / 2 < low - 0.005 or v + h / 2 > high + 0.005:
-            note += " Part of it goes past the edge and is cut off."
-
-    draft = Layer("", surface, kind, u, v, w, h, whole, chosen, pattern or "", step, art or "")
-    phases = go_and_paint(world, surface, (u, v, w, h), lambda: world.set_paint([*world.paint.values(), layer]))
+    surface, area, whole, step, note = paintable(world, surface, at, size, repeat)
+    draft = Layer("", surface, kind, *area, whole, chosen, pattern or "", step)
+    phases = go_and_paint(world, surface, area, lambda: world.set_paint([*world.paint.values(), layer]))
     layer = replace(draft, id=world.new_id(base))
     world.begin(phases)
     return lambda: f"Painted {layer.id}: {layer.describe()}.{note}"
+
+
+def layer_name(text):
+    """A name or title as the start of an id, or "" if nothing is left of it."""
+    base = re.sub(r"_\d+$", "", re.sub(r"[^a-z0-9]+", "_", str(text).lower()).strip("_")[:30].strip("_"))
+    return "" if base.isdigit() else base
+
+
+def at_the_wall(world, draft):
+    """Phases for going to where a drawing will be and getting ready to paint it, and the gesture of painting."""
+    path, heading, target = reach_surface(world, draft.surface, (draft.u, draft.v, draft.w, draft.h))
+    ready = {"kind": "brush", "at": [round(v, 3) for v in target], "wide": round(min(draft.w, 1.2), 3)}
+
+    def pick_up():
+        world.mural, world.gesture = draft, ready
+    return walk(world, path, heading) + [("do", pick_up)], ready | {"kind": "paint"}
+
+
+def paint_mural(world, surface, at=None, size=None, repeat=None):
+    """Go to a wall, the floor or the ceiling with a brush. The model is then asked for a picture, which paint_drawing() puts there."""
+    surface, area, whole, step, _ = paintable(world, surface, at, size, repeat)
+    phases, _ = at_the_wall(world, Layer("", surface, "art", *area, whole, repeat=step))
+    world.begin(phases + [("wait", 0.5)])
+    return lambda: f"At the {surface} with a brush."
+
+
+def paint_drawing(world, surface, picture, at=None, size=None, repeat=None, title=None, about=None):
+    """Paint a drawing on a wall, the floor or the ceiling, on top of what is there."""
+    drawing, ratio, left_out = clean_svg(picture)
+    surface, (u, v, w, h), whole, step, note = paintable(world, surface, at, size, repeat, ratio)
+    shape = ratio * w / h
+    if not step and not 0.8 <= shape <= 1.25:       # show all of it, not cut off or stretched
+        w, h, whole = (h / ratio, h, False) if shape > 1 else (w, w * ratio, False)
+        note += " The drawing has a different shape from that area, so it fills only the middle of it."
+    title, about = short(title, 80), (short(about, 200) or "").rstrip(".") or None
+    draft = Layer("", surface, "art", u, v, w, h, whole, repeat=step, art=drawing, title=title, about=about)
+    phases, painting = at_the_wall(world, draft)
+    layer = replace(draft, id=world.new_id(layer_name(title or "") or "mural"))
+
+    def paint():
+        world.gesture = painting
+    world.begin(phases + [("wait", 0.4), ("do", paint), ("wait", 0.8), ("do", lambda: world.set_paint([*world.paint.values(), layer])),
+                          ("wait", 2.4), ("do", world.put_down)])
+    name = f'"{title}"' if title else "a picture"
+    where = f"the whole {surface}" if whole else f"the {surface} at [{u:.1f}, {v:.1f}], {w:.1f} x {h:.1f} m".replace("-0.0", "0.0")
+    if left_out:
+        note += f" Left out of the drawing: {', '.join(left_out)}."
+    return lambda: f"Painted {name} on {where}, as {layer.id}.{note}"
 
 
 def remove_paint(world, layer=None, surface=None):
@@ -844,6 +930,55 @@ def remove_paint(world, layer=None, surface=None):
         left = [p.id for p in world.paint.values() if p.surface == surface]
         return f"Removed {listed(sorted(ids))} from the {surface}. " + (f"Still there: {listed(left)}." if left else "It is back to the grid.")
     return result
+
+
+def sight(world, target):
+    """What the robot is asked to look at: what to call it, and the point [x, y, height] to look towards."""
+    ahead = math.radians(world.heading)
+    if not isinstance(target, str):
+        if isinstance(target, (list, tuple)) and len(target) == 3 and is_number(target[2]) and 0 <= target[2] <= HEIGHT:
+            return f"[{', '.join(fmt(v) for v in target)}]", (*as_point(list(target[:2]), "target"), float(target[2]))
+        spot = as_point(target, "target")
+        return point(spot), (*spot, 0.8)
+    text = as_name(target).removeprefix("the ")
+    if text in ("floor", "ground", "ceiling", "room", "whole room", "around", "surroundings"):
+        name = {"ground": "floor", "floor": "floor", "ceiling": "ceiling"}.get(text, "room")
+        middle_of_room = (0.0, 0.0) if math.hypot(*world.pos) > 1.5 else (world.x + math.sin(ahead) * 1.5, world.y + math.cos(ahead) * 1.5)
+        return f"the {name}", (*middle_of_room, {"floor": 0.0, "ceiling": HEIGHT, "room": 1.0}[name])
+    layer = find_layer(world, target)
+    if layer:
+        if layer.surface.endswith("wall"):
+            nx, ny = WALLS[layer.surface.split()[0]]
+            return layer.id, (nx * HALF + abs(ny) * layer.u, ny * HALF + abs(nx) * layer.u, layer.v)
+        return layer.id, (layer.u, layer.v, 0.0 if layer.surface == "floor" else HEIGHT)
+    wall, corner = wall_name(target), corner_name(target)
+    if wall:
+        return f"the {wall} wall", (WALLS[wall][0] * HALF, WALLS[wall][1] * HALF, 1.7)
+    if corner:
+        return f"the {corner} corner", (*corner_point(corner, HALF), 1.2)
+    direction = re.sub(r"^(north|south)[ _-]?(east|west)$", r"\1-\2", text)
+    if direction in COMPASS:
+        turned = math.radians(COMPASS.index(direction) * 45)
+        return f"the {direction} side of the room", (world.x + math.sin(turned) * 3, world.y + math.cos(turned) * 3, EYES)
+    item = find_item(world, target, "target")
+    return item.id, middle(item)
+
+
+def look_at(world, target):
+    """Turn to something, wherever the robot stands or sits, and look at it."""
+    name, (x, y, z) = sight(world, target)
+    seat = world.items.get(world.sitting)
+    eyes = (world.x, world.y, round(EYES + (seat_height(seat) - 0.41 if seat else 0), 3))
+    away = math.dist(eyes[:2], (x, y))
+    heading = bearing(eyes[:2], (x, y)) if away > 0.25 else world.heading       # or it is right above or below
+    view = {"name": name, "eye": [round(v, 3) for v in eyes], "heading": round(heading, 2),
+            "pitch": round(math.degrees(math.atan2(z - eyes[2], away)), 2), "far": round(math.dist(eyes, (x, y, z)), 2)}
+
+    def look():
+        world.looking, world.gesture = view, {"kind": "look", "at": [round(v, 3) for v in (x, y, z)]}
+    # In a seat only its head turns.
+    world.begin(([] if seat else [("turn", heading)]) + [("do", look), ("wait", 0.8)])
+    return lambda: f"Looked at {name}."
 
 
 def wait(world, seconds=3):
@@ -889,10 +1024,11 @@ def reset(world):
 
 
 TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, create_sculpture, modify_sculpture,
-                                    paint_surface, remove_paint, wait)}
+                                    paint_surface, paint_mural, remove_paint, look_at, wait)}
 # Not offered to the model as they are.
-TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas, shape_sculpture)}
-FOLLOW_UPS = {"paint_canvas": "use_object", "shape_sculpture": "sculpt"}    # the end of something begun, and what the model knows it as
+TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas, paint_drawing, write_sign, shape_sculpture)}
+# The end of something begun, and what the model knows it as.
+FOLLOW_UPS = {"paint_canvas": "use_object", "paint_drawing": "paint_mural", "write_sign": "use_object", "shape_sculpture": "sculpt"}
 
 
 def parse(text):
@@ -918,6 +1054,11 @@ def start(world: World, name, args):
         raise ToolError("Arguments must be given by name.")
     allowed = dict(list(inspect.signature(func).parameters.items())[1:])
     unknown = [k for k in args if k not in allowed]
+    if name == "paint_surface" and "art" in unknown:
+        raise ToolError("paint_surface only does colours and patterns. To draw something of your own, use paint_mural. "
+                        "You are asked for the drawing once you are there.")
+    if "text" in unknown and name in ("conjure_object", "modify_object", "use_object"):
+        raise ToolError("Leave out text. You are asked what to write once you stand at the sign, and use_object lets you reword it later.")
     if unknown:
         raise ToolError(f"{name} has no argument {', '.join(map(repr, unknown))}. It takes: {', '.join(allowed) or 'nothing'}.")
     missing = [k for k, p in allowed.items() if p.default is p.empty and args.get(k) is None]

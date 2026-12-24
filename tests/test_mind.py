@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import inspect
 import json
 import re
@@ -14,7 +15,7 @@ from holotank import mind as minds
 from holotank import tools
 from holotank.connections import CONNECTIONS, ConnectionProblem
 from holotank.catalogue import SPECS
-from holotank.mind import ACTING, PAINTER, PLANNING, READING, SYSTEM, Journal, Mind, current_plan, fixed, listed_steps, options, remember, tidy
+from holotank.mind import ACTING, LOOKING, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, SYSTEM, TOLD, Journal, Mind, current_plan, fixed, listed_steps, options, remember, tidy
 from holotank.poems import POEMS
 from holotank.settings import Settings, SettingsError, clean_address
 from holotank.world import ToolError, World
@@ -131,7 +132,7 @@ def test_plans_are_made_carried_out_and_finished(tmp_path, monkeypatch):
     assert entries[0]["assessment"] == "It is bare." and entries[0]["reasoning"] == "Let me see."
     assert "the north-east corner" in entries[2]["actions"][1]["result"]
     assert len(entries[3]["actions"]) == 1                  # nothing more is done once the plan is finished
-    acting = set(tools.TOOLS) | {"finish_plan"}
+    acting = set(tools.TOOLS) - {"look_at"} | {"finish_plan"}        # this model can't look at pictures
     assert [offered(r) for r in model.asked] == [{"make_plan"}, acting, acting, acting, {"make_plan"}, acting]
     said = [r["messages"][1]["content"] for r in model.asked]
     assert model.asked[0]["messages"][0]["role"] == "system" and "every choice is yours" in model.asked[0]["messages"][0]["content"]
@@ -430,6 +431,38 @@ def test_pausing_at_the_canvas_and_painting_by_hand(tmp_path, monkeypatch):
     assert "painting" not in second["actions"][0] and "out of memory" in note["text"]
 
 
+def test_the_robot_is_asked_for_a_picture_at_a_wall(tmp_path, monkeypatch):
+    stars = "<svg viewBox='0 0 1000 400'><circle cx='90' cy='50' r='9' fill='white'/></svg>"
+    model = FakeModel(plans(), says(call("paint_surface", surface="north wall", color="navy"),
+                                    call("paint_mural", surface="north wall", color="white", colors=["white"]), call("move", face="east")),
+                      says(call("paint", picture=stars.replace("r='9'", "r='9opacity=1'"), title="Oops", about="A slip.")),
+                      says(call("paint", picture=stars, title="Stars", about="A clear night."), reasoning="Something far away."),
+                      says(call("paint_mural", surface="ceiling", at=[0, 0], size=[0.5, 0.5])), *(says(content="Hm.") for _ in range(3)))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 9)
+        assert mind.session.world.gesture is None and not mind.session.world.mural and not any(mind.crafting.values())
+        return list(mind.journal.entries), mind.session.world
+    entries, world = live(tmp_path, monkeypatch, model, steps)
+    assert [offered(r) == {"paint"} for r in model.asked] == [False, False, True, True, False, True, True, True, False]
+    first, second, small = (model.asked[i] for i in (2, 3, 5))
+    assert first["messages"][0]["content"].endswith("What to paint there is up to you.")
+    assert first["messages"][1]["content"].endswith("YOU ARE READY TO PAINT all of the north wall, brush in hand. There now: navy paint. "
+                                                    "That stays visible wherever you leave your picture empty.")
+    asked = [r["tools"][0]["function"]["parameters"]["properties"]["picture"]["description"] for r in (first, small)]
+    assert "viewBox='0 0 1000 400'" in asked[0] and "viewBox='0 0 500 500'" in asked[1]
+    assert "Your last try didn't work. A circle in the SVG has r=\"9opacity=1\"" in second["messages"][1]["content"]
+    assert "a part of the ceiling, 0.5 x 0.5 m, brush in hand. It is bare" in small["messages"][1]["content"]
+    _, mural, _ = entries[1]["actions"]
+    assert mural["tool"] == "paint_mural" and mural["args"] == {"surface": "north wall"}        # colours are asked for with the picture
+    assert mural["result"] == 'Painted "Stars" on the whole north wall, as stars_1.' and mural["reasoning"] == "Something far away."
+    assert mural["painting"]["about"] == "A clear night" and "circle" in mural["painting"]["picture"]
+    assert "It shows: A clear night" in model.asked[4]["messages"][1]["content"] and "<circle" not in model.asked[4]["messages"][1]["content"]
+    assert "Error: The ceiling is unchanged, because none of your 3 tries worked." in entries[2]["actions"][0]["result"]
+    assert list(world.paint) == ["color_1", "stars_1"]
+
+
 CLAY = [{"name": "body", "shape": "ball", "width": 30, "color": "teal"}, {"name": "head", "shape": "ball", "width": 15, "on": "body", "where": "top", "color": "teal"}]
 
 
@@ -470,6 +503,114 @@ def test_the_robot_is_asked_what_to_make_of_the_clay(tmp_path, monkeypatch):
     assert seen == {"composing", "sculpting", ""} and world.gesture is None and not world.sculpting
 
 
+def test_the_robot_is_asked_what_a_sign_says(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("conjure_object", type="sign", at="north wall")),
+                      says(call("write", text="This is far too long for a sign as small as this one is")), says(call("write", text="Gone reading")),
+                      says(call("use_object", object="sign_1")), says(content='I will write "Back soon" on it.'), says(call("wait")))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 7)
+        return [e for e in mind.journal.entries if e["kind"] == "turn"], mind.session.world.items["sign_1"], mind.status()
+
+    turns, sign, status = live(tmp_path, monkeypatch, model, steps)
+    first, again = model.asked[2:4]
+    assert offered(first) == {"write"} and first["messages"][0]["content"] == SIGNWRITER and "It is blank." in first["messages"][1]["content"]
+    assert "at most 50" in again["messages"][1]["content"] and 'says "Gone reading" now' in model.asked[5]["messages"][1]["content"]
+    made, reworded = turns[0]["actions"][0], turns[1]["actions"][0]
+    assert made["ok"] and made["sign"] == {"text": "Gone reading"} and made["result"].endswith("It now says: Gone reading")
+    assert reworded["ok"] and sign.text == "Back soon" and status["writing"] == ""
+    assert "It now says: Gone reading" in model.asked[6]["messages"][1]["content"]
+
+
+def test_what_is_written_by_hand_in_the_meantime_stays(tmp_path, monkeypatch):
+    model = FakeModel(says(call("write", text="Mine")), delay=0.3)
+
+    async def steps(mind, client):
+        await client.post("/api/command", json={"tool": "conjure_object", "args": {"type": "sign", "at": "north wall"}})
+        await until(lambda: model.asked)
+        await client.post("/api/command", json={"tool": "write_sign", "args": {"object": "sign_1", "text": "Yours"}})
+        await until(lambda: mind.journal.entries[0]["actions"][0]["ok"] is not None)
+        return mind.session.world.items["sign_1"].text, mind.journal.entries[0]["actions"][0]["result"]
+
+    text, result = live(tmp_path, monkeypatch, model, steps)
+    assert text == "Yours" and "changed by someone else" in result
+
+
+JPEG = b"\xff\xd8 a picture \xff\xd9"
+
+
+async def eyes(ws, seen, answer=JPEG):
+    """Stands in for the browser page: draws what the robot sees."""
+    async for message in ws:
+        message = json.loads(message.data)
+        if message["type"] == "look":
+            seen.append(message)
+            await ws.send_str("not json")
+            await ws.send_json({"number": message["number"], "picture": "data:image/png;base64,AAAA"})      # neither of these is a picture
+            await ws.send_json({"number": message["number"], "picture": "data:image/jpeg;base64," + base64.b64encode(answer).decode()})
+
+
+def test_the_robot_sees_what_it_looks_at(tmp_path, monkeypatch):
+    model, seen = FakeModel(plans(), says(call("look_at", target="north wall")), says(call("notice", noticed="The wall is  empty.")), says(call("wait"))), []
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            page = asyncio.ensure_future(eyes(ws, seen))
+            mind.start()
+            await until(lambda: len(model.asked) == 4)
+            action = [e for e in mind.journal.entries if e["kind"] == "turn"][0]["actions"][0]
+            picture = await client.get(f"/views/{action['view']}")
+            gone = [(await client.get(f"/views/{name}")).status for name in ("9-9.jpg", "..%2Fsettings.json", "log.jsonl")]
+            page.cancel()
+            result = action, await picture.read(), picture.content_type, gone, mind.status(), mind.session.world.gesture
+            await mind.reset()
+            return *result, list(mind.views.glob("*"))
+
+    action, picture, kind, gone, status, gesture, left = live(tmp_path, monkeypatch, model, steps, sees=True)
+    assert [m["name"] for m in seen] == ["the north wall"] and seen[0]["eye"] == [0, 0, 1.15] and seen[0]["heading"] == 0
+    told, asked, after = model.asked[1:4]
+    assert told["messages"][0]["content"] == SEEING and "look_at" in offered(told)
+    assert asked["messages"][0]["content"] == LOOKING and offered(asked) == {"notice"}
+    text, image = asked["messages"][1]["content"]
+    assert "YOU ARE LOOKING AT the north wall" in text["text"] and "make this place cosy" in text["text"]
+    assert image["image_url"]["url"] == "data:image/jpeg;base64," + base64.b64encode(JPEG).decode()
+    assert action["ok"] and action["result"] == "Looked at the north wall." and action["thought"] == "The wall is empty."
+    assert picture == JPEG and kind == "image/jpeg" and gone == [404, 404, 404] and gesture is None
+    assert status["bubble"]["text"] == "The wall is empty." and not status["looking"] and status["plan"]["done"] in (1, 2)
+    memory = after["messages"][1]["content"]
+    assert "You noticed: The wall is empty." in memory and "base64" not in memory         # it keeps the thought, not the picture
+    assert left == []
+
+
+def test_looking_without_a_page_or_a_model_that_sees(tmp_path, monkeypatch):
+    looked = says(call("look_at", target="floor"))
+    model = FakeModel(plans(), looked, says(call("wait")))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 3)
+        return [e for e in mind.journal.entries if e["kind"] == "turn"][0]["actions"][0]
+
+    action = live(tmp_path / "a", monkeypatch, model, steps, sees=True)
+    assert action["ok"] is False and "can't see right now" in action["result"] and "view" not in action
+    model = FakeModel(plans(), looked, says(call("wait")))
+    action = live(tmp_path / "b", monkeypatch, model, steps)
+    assert "look_at" not in offered(model.asked[1]) and model.asked[1]["messages"][0]["content"] == SYSTEM
+    assert action["ok"] is False and "can't look at pictures" in action["result"]
+
+
+def test_only_the_latest_pictures_are_kept(tmp_path, monkeypatch):
+    monkeypatch.setattr(minds, "MAX_VIEWS", 3)
+    mind = Mind(None, tmp_path)
+    for n in (8, 9, 10, 11):
+        mind.keep_view(f"{n}-1", JPEG)
+    (mind.views / "mine.jpg").write_bytes(JPEG)         # not one of its own
+    assert sorted(f.name for f in mind.views.iterdir()) == ["10-1.jpg", "11-1.jpg", "9-1.jpg", "mine.jpg"]
+    mind.clear_views(0)
+    assert [f.name for f in mind.views.iterdir()] == ["mine.jpg"]
+
+
 def test_clay_that_comes_to_nothing_can_be_tried_again(tmp_path, monkeypatch):
     model = FakeModel(plans(), says(call("create_sculpture", at=[0, 2], size="small"), call("wait", seconds=1)), *(says(content="Hm.") for _ in range(3)))
 
@@ -494,7 +635,7 @@ def test_the_model_is_told_everything_it_can_make():
         line = next(line for line in options().splitlines()[1:] if re.search(rf"\b{kind}\b", line))
         assert bool(spec.use) != line.startswith(("Put small", "Show a", "Only to"))
         assert options().count(f" {kind}") == 1 + sum(f" {kind}" in f" {k}" and k != kind for k in SPECS)
-    assert options().endswith("with create_sculpture")
+    assert options().endswith("with create_sculpture") and "with paint_mural\n" in options()
     assert options() in SYSTEM and options() not in READING and options() not in PAINTER
 
 
@@ -562,10 +703,10 @@ def test_memory_fits_the_context_and_fades_in_steps(tmp_path):
         mind.journal.new("turn", turn=n, reasoning="r" * 5000, actions=[action])
         message = mind.message(mind.journal.life(), limit, ACTING, "I want to paint.")
         assert (len(message) + fixed(ACTING)) / mind.letters_per_token + limit <= 8192
-        assert f"Turn {n}. You did: paint_surface" in message and "(your drawing)" in message and "<svg>" not in message
+        assert f"Turn {n}. You did: paint_surface" in message and "(your SVG, left out here)" in message and "<svg>" not in message
         faded = faded or "Older memories have faded" in message
         starts.add(mind.oldest)
-    assert faded and len(starts) < 16       # the start changes rarely, so the model can reuse what it has read
+    assert faded and len(starts) * 10 < 260     # the start changes at most every ten turns, so the model can reuse what it has read
 
 
 def test_damaged_log_lines_are_skipped(tmp_path):
@@ -588,6 +729,8 @@ def test_remembering_an_unfinished_action():
 def test_the_model_is_told_exactly_what_the_tools_take():
     assert {s["function"]["name"] for s in PLANNING} == {"make_plan"}
     assert {s["function"]["name"] for s in ACTING} == set(tools.TOOLS) | {"finish_plan"}
+    assert {s["function"]["name"] for s in TOLD[False][2]} == set(tools.TOOLS) - {"look_at"} | {"finish_plan"}
+    assert "look" in json.dumps(TOLD[True][:2]) and "look at something" not in json.dumps(TOLD[False]) and "own eyes" not in SYSTEM
     for schema in ACTING:
         if schema["function"]["name"] == "finish_plan":
             continue
@@ -648,7 +791,9 @@ def test_settings_are_checked_and_kept(tmp_path):
     again = Settings(settings.file)
     assert again.data == settings.data and again.server["key"] == "secret"
     assert "secret" not in json.dumps(again.public()) and again.public()["servers"]["openai"]["has_key"]
-    again.change({"servers": {"openai": {"address": "https://b.example"}}})
+    assert again.server["sees"] is False
+    again.change({"servers": {"openai": {"address": "https://b.example", "sees": True}, "ollama": {"sees": True}}})
+    assert again.server["sees"] is True and "sees" not in again.data["servers"]["ollama"]
     assert again.server["key"] == ""            # never sent on to a different server
     for bad in ({"temperature": 9}, {"kind": "abacus"}, {"servers": {"openai": {"context": 10}}}, {"servers": {"openai": {"gpu": float("nan")}}}):
         with pytest.raises(SettingsError):
@@ -688,7 +833,7 @@ def test_ollama():
         asked.append(await request.json())
         return web.json_response({"message": {"content": "", "thinking": "Hm.", "tool_calls": [{"function": {"name": "wait", "arguments": {"seconds": 2}}}]},
                                   "prompt_eval_count": 900, "eval_count": 20, "done_reason": "stop"})
-    show = lambda _: web.json_response({"capabilities": ["completion", "tools", "thinking"], "model_info": {"g.context_length": 131072, "g.block_count": 47}})
+    show = lambda _: web.json_response({"capabilities": ["completion", "tools", "thinking", "vision"], "model_info": {"g.context_length": 131072, "g.block_count": 47}})
 
     async def get(handler, _):
         return web.json_response(handler)
@@ -705,13 +850,14 @@ def test_ollama():
     async def steps(connection):
         models = await connection.models()
         await connection.prepare(lambda text: None)
-        return models, await connection.chat("s", "m", ACTING, 0.7, 2000)
+        return models, connection.sees and await connection.chat("s", "m", ACTING, 0.7, 2000, JPEG)
 
     models, reply = with_fake([web.get("/api/tags", tags), web.get("/api/ps", ps), web.post("/api/show", shown), web.post("/api/chat", chat)],
                               "ollama", {"model": "gemma4:12b", "gpu": 0.5}, steps)
-    assert models == [{"id": "gemma4:12b", "name": "gemma4:12b", "loaded": False, "size": 8, "max_context": 131072, "tools": True, "quant": "Q4_0"}]
+    assert models == [{"id": "gemma4:12b", "name": "gemma4:12b", "loaded": False, "size": 8, "max_context": 131072, "tools": True, "sees": True, "quant": "Q4_0"}]
     assert reply.calls == [("wait", {"seconds": 2})] and reply.reasoning == "Hm." and reply.prompt_tokens == 900
     assert asked[1]["options"] == {"num_ctx": 8192, "num_gpu": 24, "temperature": 0.7, "num_predict": 2000} and asked[1]["think"] is True
+    assert asked[1]["messages"][1] == {"role": "user", "content": "m", "images": [base64.b64encode(JPEG).decode()]}
 
 
 class FakeToolkit:
@@ -766,7 +912,7 @@ def test_lm_studio_loads_only_when_it_must(monkeypatch, loaded, did):
 
     async def models(_):
         return web.json_response({"models": [{"type": "llm", "key": k, "loaded_instances": [{"id": k}] if k in toolkit.memory else [],
-                                              "capabilities": {"trained_for_tool_use": True}, "max_context_length": 9000} for k in ("gemma", "other")]
+                                              "capabilities": {"trained_for_tool_use": True, "vision": k == "gemma"}, "max_context_length": 9000} for k in ("gemma", "other")]
                                   + [{"type": "embedding", "key": "e"}]})
     told = []
 
@@ -778,6 +924,7 @@ def test_lm_studio_loads_only_when_it_must(monkeypatch, loaded, did):
         following = CONNECTIONS["lmstudio"](connection.http, connection.options | {"model": "other", "context": 5000})
         before = len(toolkit.did)
         await following.prepare(told.append, connection)
+        assert (connection.sees, following.sees) == (True, False)
         return found, connection.instance, toolkit.did[:before], toolkit.did[before:]
     found, instance, first, then = with_fake([web.get("/api/v1/models", models)], "lmstudio", {"model": "gemma"}, steps)
     assert [m["id"] for m in found] == ["gemma", "other"] and instance == "gemma"

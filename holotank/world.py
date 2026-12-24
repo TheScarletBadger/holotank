@@ -57,6 +57,7 @@ class Item:
     picture: str | None = None    # a drawing as SVG, or in picture frames also a ready-made picture or a pattern's name
     title: str | None = None
     about: str | None = None      # canvases and sculptures only: what the robot says it shows
+    text: str | None = None       # signs only: what is written on it
     parts: list | None = None     # sculptures only: see holotank/sculpt.py. None while it is a lump of clay
 
     @property
@@ -200,6 +201,9 @@ class World:
         self.gesture = None        # {"kind", "at": [x, y, z]} while the arm is raised or it holds a book, a brush or clay
         self.reading = None        # the poem in its hands
         self.painting = None       # id of the canvas it stands at, brush in hand
+        self.mural = None          # the area of a wall, floor or ceiling it is about to draw on, as a Layer without a drawing
+        self.signing = None        # id of the sign it is about to write on
+        self.looking = None        # what it is looking at: {"name", "eye", "heading", "pitch", "far"}
         self.sculpting = None      # id of the sculpture it has its hands on
         self.read = []             # every poem read so far, the latest last
         self.queue = []            # phases of the current action, see step()
@@ -228,15 +232,16 @@ class World:
         self.read = [p for p in self.read if p != poem] + [poem]
 
     def put_down(self):
-        """Let go of a book, brush or clay."""
-        if self.reading or self.painting or self.sculpting:
-            self.reading = self.painting = self.sculpting = self.gesture = None
+        """Let go of a book, brush or clay, or look away."""
+        if self.reading or self.awaiting():
+            self.reading = self.painting = self.mural = self.signing = self.looking = self.sculpting = self.gesture = None
 
     def awaiting(self):
-        """What the model has to see to before the robot is done: thinking about a poem, or something to paint or sculpt."""
+        """What the model has to see to before the robot is done: thinking about a poem or a view, or something to paint, write or sculpt."""
         if self.reading:
             return {"poem": POEMS[self.reading]}
-        return {"canvas": self.painting} if self.painting else {"sculpture": self.sculpting} if self.sculpting else {}
+        return next(({name: what} for name, what in (("canvas", self.painting), ("mural", self.mural), ("sign", self.signing),
+                                                     ("sculpture", self.sculpting), ("view", self.looking)) if what), {})
 
     # ---- objects -----------------------------------------------------------
 
@@ -463,12 +468,14 @@ class World:
         return "test block" if item.kind == "block" else f"{item.color} {label(item.kind)}"
 
     def contents(self, item):
-        """What a book, picture frame or canvas has in it, ready to follow its name, or nothing."""
+        """What a book, picture frame, canvas or sign has in it, ready to follow its name, or nothing."""
         if item.poem:
             return f" containing {item.poem}"
         if item.spec.paints:
             title = f' "{item.title}"' if item.title else ""
             return f" showing your painting{title}{f' ({item.about})' if item.about else ''}" if item.picture else ", blank"
+        if item.spec.writes:
+            return ' reading "{}"'.format(item.text.replace('"', "'")) if item.text else ", blank"
         if not item.picture:
             return ""
         what = "a drawing" if item.drawn else READY_MADE.get(item.picture) or f"a {item.picture.replace('_', ' ')} pattern"
