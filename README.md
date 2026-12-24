@@ -25,15 +25,17 @@ The robot is paused whenever Holotank opens.
 | Ollama | Set from here | Set from here. At 100% Ollama decides by itself |
 | Other (OpenAI-compatible) | Enter what the server uses | Not available |
 
-The robot lives in short plans. First it takes stock: it looks at its situation and the room, and settles on one objective with
-one to five actions to reach it. The objective appears in the thought bubble, and the plan stays pinned at the top of the panel.
+The robot lives in short plans. First it takes stock: it considers the room and what it has been doing, and has a thought about
+it, in one sentence. With that thought in mind it then settles on one objective, with one to five actions to reach it. These are two
+separate requests to the model. The thought and then the objective appear in the thought bubble, and the plan stays pinned at the
+top of the panel.
 Then it reasons and acts through the tools below. Once it has done the actions it listed, it takes stock and chooses its
 next objective, so bigger projects run over several plans. Walking only ticks off an action that is about walking: "Sit on the chair"
 is done by sitting down. If an action fails, the reason goes back to the model and it thinks again; after three failed tries, or four
 walks in a row that don't bring the plan further, the plan is over. It can also end a plan early with `finish_plan`. The panel on the right logs
-every plan with its actions underneath; click a plan or an action to read the reasoning behind it.
+every thought and plan with its actions underneath; click one to read the reasoning behind it.
 
-The log is also the robot's memory, so its plans, actions and everything it has read stay in its context. When that outgrows
+The log is also the robot's memory, so its thoughts, plans, actions and everything it has read stay in its context. When that outgrows
 the context length, the oldest part fades. **Reset environment** in the settings clears the room, the log and the robot's
 memory, and leaves the settings as they are.
 

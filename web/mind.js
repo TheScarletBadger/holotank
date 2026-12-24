@@ -21,7 +21,7 @@ function make(tag, className, text) {
 
 const SHOWN_FOR = 10000;  // milliseconds
 
-/** The bubble beside the robot's head: moving dots while it takes stock, reads or thinks what to make, then its plan or thought for a while. */
+/** The bubble beside the robot's head: moving dots while it takes stock, plans, reads or thinks what to make, then its thought or plan for a while. */
 export class Bubble {
   constructor(robot, view) {
     Object.assign(this, { robot, view, latest: undefined, until: 0, busy: false });
@@ -36,7 +36,7 @@ export class Bubble {
   }
 
   show({ state, reading, looking, painting, writing, sculpting, bubble }) {
-    this.busy = state === 'planning' || reading || looking || [painting, writing, sculpting].includes('composing');
+    this.busy = state === 'reflecting' || state === 'planning' || reading || looking || [painting, writing, sculpting].includes('composing');
     const id = bubble?.id ?? null;
     if (id === this.latest) return;
     // Something that was already there when the page opened is not news.
@@ -156,10 +156,16 @@ function sculpted(sculpture) {
 
 function draw(entry) {
   if (entry.kind === 'note') return make('p', 'note', entry.text);
+  if (entry.kind === 'thought') {
+    const box = make('article', 'stock');
+    box.append(make('span', 'when', `Taking stock, ${time(entry)}`),
+      opening('thought', entry.text, [['Reasoning', entry.reasoning]], 'Show how it got there'));
+    return box;
+  }
   if (entry.kind === 'plan') {
     const box = make('article', 'plan');
     box.append(make('span', 'when', `Plan, ${time(entry)}`),
-      opening('thought', entry.plan, [['Taking stock', entry.assessment], ['Reasoning', entry.reasoning]], 'Show how it got there'));
+      opening('thought', entry.plan, [['Taking stock', entry.assessment], ['Reasoning', entry.reasoning]], 'Show how it got there'));     // older plans have an assessment
     if (entry.steps?.length) box.append(listSteps(entry.steps));
     return box;
   }
@@ -225,7 +231,7 @@ export function showLog({ entries, whole }) {
 
 // ---- start and pause ----
 
-const STATES = { paused: 'Paused', planning: 'Taking stock', thinking: 'Thinking', acting: 'Acting', loading: 'Getting ready', trouble: 'Trouble' };
+const STATES = { paused: 'Paused', reflecting: 'Taking stock', planning: 'Planning', thinking: 'Thinking', acting: 'Acting', loading: 'Getting ready', trouble: 'Trouble' };
 let running = false;
 
 export function showMind(mind) {

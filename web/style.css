@@ -41,7 +41,8 @@ button { padding: 8px 14px; font: inherit; font-weight: 600; color: #221a00; bac
 #plan p { margin: 0; }
 
 #journal { flex: 1; min-height: 80px; overflow: auto; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
-#journal .plan { margin-top: 10px; padding: 12px 0 4px; border-top: 1px solid var(--line); }
+#journal .stock, #journal .plan { margin-top: 10px; padding: 12px 0 4px; border-top: 1px solid var(--line); }
+#journal .stock + .plan { margin-top: 0; padding-top: 6px; border-top: 0; }
 #journal > :first-child { margin-top: 0; border-top: 0; }
 #journal .turn { padding: 3px 0; }
 #journal p, #journal h3 { margin: 0; }

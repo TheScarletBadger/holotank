@@ -1,4 +1,4 @@
-"""The robot's mind. It takes stock and plans a few actions towards an objective, carries them out, then takes stock again."""
+"""The robot's mind. It takes stock, plans a few actions towards an objective, carries them out, then takes stock again."""
 import asyncio
 import json
 import logging
@@ -15,6 +15,7 @@ from .paint import PATTERNS, SURFACES, listed
 from .sculpt import MAX_PARTS, SHAPES, build
 from .settings import Settings
 from .tools import TOOLS
+from .world import plain
 
 log = logging.getLogger("holotank")
 
@@ -50,13 +51,18 @@ What you sense of the room is complete: nothing is hidden.
 
 {options()}
 
-You live in short plans. First you take stock and settle on one objective, with a list of up to five actions to reach it. Then \
+You live in short plans. First you take stock. Then you settle on one objective, with a list of up to five actions to reach it. Then \
 you carry them out with your tools. Then you take stock again and choose your next objective.
 
 Positions are [x, y] in metres: x runs west to east, y runs south to north, and [0, 0] is the centre of the room."""
 
 
 SYSTEM, SEEING = system(False), system(True)
+
+# Used between two plans, before it makes the next one.
+STOCK = BODY + """
+
+You have stopped for a moment. You consider the room as it is now and what you have been doing, and a thought about it comes to you."""
 
 # Used just after it has read something. Told about its plans here, it thinks about furniture instead of the text.
 READING = BODY + """
@@ -93,7 +99,7 @@ MAX_STEPS = 5             # actions in one plan. The system text and the tools b
 CRAFT_TRIES = 3           # at a drawing or sculpture with mistakes in it
 MAX_FAILURES = 3          # tries that come to nothing before a plan is given up
 MAX_WALKS = 4             # walks in a row that don't bring a plan further before it is given up
-LINGER = 3                # seconds a book stays open after the thought about it
+LINGER = 3                # seconds a thought can be read before something else happens
 SHOWN = 300               # log entries sent to a browser when it opens
 MAX_VIEWS = 300           # pictures of what it looked at that are kept
 RETRY = (3, 10, 30)       # seconds to wait after each failure in a row, then give up
@@ -172,8 +178,7 @@ def schema(name, text, options, needed):
 
 # Offered in turn, never together: given the choice, models plan and plan and never act.
 def planning(sees):
-    return [schema("make_plan", "Take stock of your situation and the room, then settle on your next objective and the actions to reach it.", {
-    "assessment": words("How things stand: what you notice about the room and yourself, and what you make of it"),
+    return [schema("make_plan", "Settle on your next objective and the actions to reach it.", {
     "objective": words("What you want next, in one short sentence starting with 'I want to'. It can be simple or elaborate, and "
                        "something bigger can carry on in your next plan. It appears in a thought bubble beside your head"),
     "actions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_STEPS, "description":
@@ -181,7 +186,7 @@ def planning(sees):
                 "walk somewhere, make, change or remove one object, use one, make or change one sculpture, paint or strip one surface, "
                 f"{'look at something, ' if sees else ''}or wait. Making, changing and removing objects works from anywhere. Using, painting or sculpting something includes walking to it, "
                 "and making a sign includes writing on it. So walking is only an action of its own when you want to be somewhere"}},
-    ("assessment", "objective", "actions"))]
+    ("objective", "actions"))]
 
 
 PLANNING = planning(False)
@@ -190,6 +195,9 @@ ACTING = [schema(name, *ability) for name, ability in ABILITIES.items()] + [
            "You then take stock and make a new one.", {"outcome": words("How it turned out, in one short sentence")}, ("outcome",))]
 # What is said before every request, and the tools for planning and for acting, for models that can look at pictures and those that can't.
 TOLD = {True: (SEEING, planning(True), ACTING), False: (SYSTEM, PLANNING, [t for t in ACTING if t["function"]["name"] != "look_at"])}
+TAKING_STOCK = [schema("take_stock", "The thought that comes to you as you take stock.", {
+    "thought": words("What you make of the room as it is now and of what you have been doing, in one sentence. It appears in a thought "
+                     "bubble beside your head")}, ("thought",))]
 NOTICING = [schema("notice", "What comes to you as you look.", {
     "noticed": words("What you notice or make of it, in one or two short sentences. It appears in a thought bubble beside your head")}, ("noticed",))]
 PONDERING = [schema("think", "The thought that comes to you about the text.", {
@@ -288,7 +296,7 @@ class Journal:
                         entry = json.loads(line)
                         if entry["kind"] == "reset":        # how older versions marked a fresh start
                             self.entries.clear()
-                        elif entry["kind"] in ("plan", "turn", "note") and isinstance(entry["id"], int):
+                        elif entry["kind"] in ("thought", "plan", "turn", "note") and isinstance(entry["id"], int):
                             self.entries.append(entry)
                     except (ValueError, KeyError, TypeError):
                         continue        # a line cut short when the window was closed
@@ -321,8 +329,8 @@ class Journal:
             log.error("Could not write the log: %s", error)
 
     def life(self):
-        """Every plan and turn, oldest first."""
-        return [e for e in self.entries if e["kind"] in ("plan", "turn")]
+        """Every thought between plans, plan and turn, oldest first."""
+        return [e for e in self.entries if e["kind"] in ("thought", "plan", "turn")]
 
 
 def plan_size(plan):
@@ -368,7 +376,7 @@ def progress(life):
     size = plan_size(plan)
     steps = plan.get("steps") or [""] * size
     for entry in life[start + 1:]:
-        if entry.get("by_hand"):
+        if entry["kind"] != "turn" or entry.get("by_hand"):
             continue
         for action in entry["actions"]:
             if action["tool"] == "finish_plan" and action["ok"]:
@@ -395,11 +403,28 @@ def current_plan(life):
     return (None, 0) if now.over or not now.plan else (now.plan, now.done)
 
 
+def fresh_thought(life):
+    """What it thought when it last took stock, if it hasn't made a plan since. Otherwise None."""
+    last = next((e for e in reversed(life) if not e.get("by_hand")), None)
+    return last["text"] if last and last["kind"] == "thought" else None
+
+
+def one_sentence(text, longest=300):
+    """The first sentence of what the model says."""
+    text = " ".join(plain(str(text or "")).split())
+    end = re.search(r"(?<!\bMr\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)(?<!\bMrs\.)(?<!\b[A-Z]\.)(?<=[.!?…])[\"'”’)]*(?=\s+[\"'“‘(]?[A-Z])", text)
+    text = text[:end.end()] if end else text
+    return text if len(text) <= longest else text[:longest].rsplit(" ", 1)[0] + "..."
+
+
 def remember(entry, longest=100_000):
-    """One plan or turn as the robot remembers it, with texts cut to a length that leaves room for the rest."""
+    """One thought, plan or turn as the robot remembers it, with texts cut to a length that leaves room for the rest."""
     if entry["kind"] == "plan":
         steps = "".join(f"\n{n}. {step}" for n, step in enumerate(entry.get("steps") or (), 1))
-        return f"You took stock: {entry['assessment']}\nYour plan: {entry['plan']}{steps}"
+        before = f"You took stock: {entry['assessment']}\n" if entry.get("assessment") else ""       # older logs have it here
+        return f"{before}Your plan: {entry['plan']}{steps}"
+    if entry["kind"] == "thought":
+        return f"You took stock and thought: {entry['text']}"
     lines = []
     for action in entry["actions"]:
         if action["tool"] == "finish_plan" and action["ok"]:
@@ -815,14 +840,26 @@ class Mind:
     async def turn(self, connection):
         history, life = self.journal.life(), self.life
         planning = current_plan(history)[0] is None
+        reflecting = planning and not fresh_thought(history)        # a plan is made in two steps: first a thought, then the plan
         told, plans, acts = TOLD[connection.sees]
-        offered = plans if planning else acts
+        told, offered = (STOCK, TAKING_STOCK) if reflecting else (told, plans if planning else acts)
         message = self.message(history, self.limit, offered, self.intent(history))
-        await self.show("planning" if planning else "thinking")
+        await self.show("reflecting" if reflecting else "planning" if planning else "thinking")
         reply = await self.ask(connection, told, message, offered)
         if reply.prompt_tokens > 200:
-            self.letters_per_token = max(1.5, min(5.0, (len(message) + fixed(offered)) / reply.prompt_tokens))
+            self.letters_per_token = max(1.5, min(5.0, (len(message) + fixed(offered, told)) / reply.prompt_tokens))
         if self.life != life:
+            return
+        if reflecting:
+            thought = one_sentence(next((args["thought"] for _, args in reply.calls if args and args.get("thought")), reply.text))
+            if not thought:
+                raise ConnectionProblem("The model ran out of room before it had a thought." if reply.cut_off
+                                        else "The model answered without a thought.")
+            log.info("Thought: %s", thought)
+            entry = self.journal.new("thought", text=thought, reasoning=reply.reasoning)
+            self.bubble = {"id": str(entry["id"]), "text": thought}
+            await self.write(entry)
+            await self.show("planning")
             return
         if planning:
             made = next((args for tool, args in reply.calls if tool == "make_plan" and args and args.get("objective")), None)
@@ -833,9 +870,12 @@ class Mind:
                                             else "The model answered without making a plan.")
                 made = {"objective": said[0], "actions": re.findall(r"^\s*\d{1,2}[.)]\s+(.+)$", reply.text, re.M)}
             text, steps = " ".join(str(made["objective"]).split())[:300], listed_steps(made.get("actions"))
+            # A quick model shouldn't take the thought out of the bubble before anyone can read it.
+            await self.rest(LINGER - (time.time() - max((e["time"] for e in history if e["kind"] == "thought"), default=0)))
+            if self.life != life:
+                return
             log.info("Plan: %s %s", text, "; ".join(steps))
-            entry = self.journal.new("plan", plan=text, steps=steps, assessment=str(made.get("assessment") or "").strip()[:2000],
-                                     reasoning=reply.reasoning)
+            entry = self.journal.new("plan", plan=text, steps=steps, reasoning=reply.reasoning)
             self.bubble = {"id": str(entry["id"]), "text": text}
             await self.write(entry)
             await self.show("planning")
@@ -1045,12 +1085,14 @@ class Mind:
     def intent(history):
         """The end of the message: where the robot is with its plan."""
         plan, done, failed, walks, over = progress(history)
+        thought = fresh_thought(history)
+        then = f' You took stock and thought: "{thought}" Now make ' if thought else " Take stock."
         if plan is None:
-            return "None. Take stock and make one."
+            return "None yet." + then + ("one." if thought else "")
         if over:
             return {"done": "None. You have done every action of the last one.", "ended": "None. You ended the last one.",
                     "failed": f"None. You gave up the last one after {failed} failed tries.",
-                    "wandered": "None. You gave up the last one, because you kept walking without doing its next action."}[over] + " Take stock and make the next one."
+                    "wandered": "None. You gave up the last one, because you kept walking without doing its next action."}[over] + then + ("the next one." if thought else "")
         marks = {done: " (next)", **{n: " (done)" for n in range(done)}}
         steps = "".join(f"\n{n + 1}. {step}{marks.get(n, '')}" for n, step in enumerate(plan.get("steps") or ()))
         text = plan["plan"] + (steps or f"\n{done} of at most {MAX_STEPS} actions done.")
@@ -1074,6 +1116,6 @@ class Mind:
         return "WHAT YOU REMEMBER\n" + "\n".join(lines) + "\n\n" + senses
 
 
-def fixed(offered):
+def fixed(offered, told=SYSTEM):
     """Length of the part of each request that isn't the message."""
-    return len(SYSTEM) + len(json.dumps(offered))
+    return len(told) + len(json.dumps(offered))
