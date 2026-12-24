@@ -27,9 +27,10 @@ The robot is paused whenever Holotank opens.
 
 The robot lives in short plans. First it takes stock: it looks at its situation and the room, and settles on one objective with
 one to five actions to reach it. The objective appears in the thought bubble, and the plan stays pinned at the top of the panel.
-Then it reasons and acts through the tools below. Once it has done as many actions as it listed, it takes stock and chooses its
-next objective, so bigger projects run over several plans. If an action fails, the reason goes back to the model and it thinks
-again; after three failed tries the plan is over. It can also end a plan early with `finish_plan`. The panel on the right logs
+Then it reasons and acts through the tools below. Once it has done the actions it listed, it takes stock and chooses its
+next objective, so bigger projects run over several plans. Walking only ticks off an action that is about walking: "Sit on the chair"
+is done by sitting down. If an action fails, the reason goes back to the model and it thinks again; after three failed tries, or four
+walks in a row that don't bring the plan further, the plan is over. It can also end a plan early with `finish_plan`. The panel on the right logs
 every plan with its actions underneath; click a plan or an action to read the reasoning behind it.
 
 The log is also the robot's memory, so its plans, actions and everything it has read stay in its context. When that outgrows
@@ -79,7 +80,7 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 
 | Command | Effect |
 |---|---|
-| `move(to=[3, -2])` | Walk to a point |
+| `move(to=[3, -2])` | Walk to a point. If something stands there, the robot goes up to it |
 | `move(to="north wall")`, `move(to="north-east corner")`, `move(to="sofa_1")` | Walk up to a wall, corner or object and face it |
 | `move(to=[3, -2], face="east")`, `move(face="south")` | Face a direction, wall, object or point |
 | `conjure_object(type="sofa", at="north wall")` | Make an object. Optional: `facing`, `color`, `size` |

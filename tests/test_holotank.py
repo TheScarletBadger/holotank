@@ -3,7 +3,7 @@ import random
 
 import pytest
 
-from holotank.world import HALF, ToolError, World
+from holotank.world import HALF, RADIUS, ToolError, World
 from helpers import run
 
 
@@ -46,13 +46,23 @@ def test_walks_around_block_and_up_to_it(world):
 
 def test_unreachable_goals_say_why(world):
     run(world, "test_block(at=[2, 2])")
-    message = run(world, "move(to=[2, 2])")
-    assert message.startswith("Stopped at") and "block_1 in the way" in message
     assert "too close to the wall" in run(world, "move(to=[-5, -5])")
     run(world, "reset()")
     run(world, "test_block(at=[0, 2], size=[10, 0.5, 2])")
     message = run(world, "move(to=[0, 4])")
     assert "block_1 in the way" in message and world.y < 2
+
+
+def test_a_spot_with_something_on_it_means_going_up_to_that(world):
+    run(world, "test_block(at=[2, 2])")
+    assert run(world, "move(to=[2, 2])") == "Arrived beside block_1, which stands at [2.0, 2.0]. Now at [1.1, 2.0], facing east."
+    assert run(world, "move(to=[2, 2.7])") == ("Arrived beside block_1, as close to [2.0, 2.7] as there is room for you. "
+                                               "Now at [2.0, 2.9], facing south.")
+    assert run(world, "move(to=[2, 2.7])").startswith("Already beside block_1") and run(world, 'move(to=[2, 2], face="north")').endswith("facing north.")
+    run(world, "reset()")
+    run(world, "test_block(at=[0, 2], size=[10, 0.5, 2])")
+    run(world, "test_block(at=[0, 4])")
+    assert run(world, "move(to=[0, 4])").startswith("Stopped at")       # can't even get near that one
 
 
 def test_objects_in_map(world):
@@ -88,5 +98,8 @@ def test_random_rooms(world):
             goal = [round(rng.uniform(-HALF, HALF), 2) for _ in range(2)]
             message = run(world, f"move(to={goal})")
             assert message.startswith(("Arrived", "Stopped", "Already"))
-            if message.startswith("Arrived"):
+            if " beside " in message:       # something is in that spot, and the robot is within reach of it
+                block = world.items[message.split(" beside ")[1].split(",")[0]]
+                assert block.contains(*goal, RADIUS) and block.contains(*world.pos, RADIUS + 0.45) and not block.contains(*world.pos, RADIUS - 0.01)
+            elif message.startswith("Arrived"):
                 assert math.dist(world.pos, goal) < 0.03

@@ -15,7 +15,7 @@ from holotank import mind as minds
 from holotank import tools
 from holotank.connections import CONNECTIONS, ConnectionProblem
 from holotank.catalogue import SPECS
-from holotank.mind import ACTING, LOOKING, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, SYSTEM, TOLD, Journal, Mind, current_plan, fixed, listed_steps, options, remember, tidy
+from holotank.mind import ACTING, LOOKING, MAX_WALKS, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, SYSTEM, TOLD, Journal, Mind, by_walking, current_plan, fixed, listed_steps, options, progress, remember, tidy
 from holotank.poems import POEMS
 from holotank.settings import Settings, SettingsError, clean_address
 from holotank.world import ToolError, World
@@ -108,7 +108,7 @@ async def until(check, seconds=6):
 
 def test_plans_are_made_carried_out_and_finished(tmp_path, monkeypatch):
     model = FakeModel(
-        plans(),
+        plans(steps=("Make a sofa", "Sit", "Walk", "Rest", "Look")),
         says(call("conjure_object", type="sofa", at=[0, 2], color=None)),
         says(call("use_object", object="sofa_1"), call("move", to="north-east corner")),
         says(call("finish_plan", outcome="It feels like home."), call("move", to=[0, 0])),
@@ -137,9 +137,9 @@ def test_plans_are_made_carried_out_and_finished(tmp_path, monkeypatch):
     said = [r["messages"][1]["content"] for r in model.asked]
     assert model.asked[0]["messages"][0]["role"] == "system" and "every choice is yours" in model.asked[0]["messages"][0]["content"]
     assert "Nothing yet." in said[0] and said[0].endswith("YOUR PLAN\nNone. Take stock and make one.")
-    assert f"YOUR PLAN\n{cosy}\n1. Look (next)" in said[1] and f"You took stock: It is bare.\nYour plan: {cosy}\n1. Look\n2." in said[1]
+    assert f"YOUR PLAN\n{cosy}\n1. Make a sofa (next)" in said[1] and f"You took stock: It is bare.\nYour plan: {cosy}\n1. Make a sofa\n2." in said[1]
     assert "Turn 1. You did: conjure_object, type: \"sofa\", at: [0, 2]\nResult: Conjured sofa_1" in said[2]
-    assert said[3].endswith("3. Sit (done)\n4. Walk (next)\n5. Rest")
+    assert said[3].endswith("3. Walk (done)\n4. Rest (next)\n5. Look")
     assert "You ended the plan: It feels like home." in said[4] and said[4].endswith("None. You ended the last one. Take stock and make the next one.")
     order = [said[2].index(w) for w in ("WHAT YOU REMEMBER", "WHAT YOU SENSE NOW", "YOUR PLAN\n")]
     assert order == sorted(order)
@@ -196,6 +196,54 @@ def test_reading_by_hand_does_not_use_up_a_plan():
     assert current_plan([plan, turn(by_hand=True), turn()]) == (plan, 1) and current_plan([plan, turn(), turn()]) == (None, 0)
     old = {"kind": "plan", "plan": "I want to read."}       # from before plans had a list
     assert current_plan([old] + [turn()] * 4) == (old, 4) and current_plan([old] + [turn()] * 5) == (None, 0)
+
+
+@pytest.mark.parametrize("step", [
+    "Walk to [2.0, 2.0]", "Move to table_1", "Move closer to the sofa", "Go to the reading chair", "Step back to the middle of the room", "move north wall",
+    "Walk to a good place to sit", "Return to the painting", "Turn to face the north wall", "Take a few steps back", "Go back to chair_1", "Explore"])
+def test_steps_that_walking_does(step):
+    assert by_walking(step, {"to": [2, 2]}) and by_walking(step, {"face": "east"})
+
+
+@pytest.mark.parametrize("step", [
+    "Sit on the chair", "Go and sit on chair_1", "Go sit down", "Walk to the canvas and paint a picture", "Make a vase", "Put vase on table_1",
+    "Then read a poem", "Turn on the lamp", "Turn the lamp off", "Move the sofa to the north wall", "Look at the sign", "Walk to the wall, then look at it",
+    "Rest on the sofa", "I will create a rug", "Paint waves on the floor around the chair", "Take a seat", "Write on the sign"])
+def test_steps_that_walking_does_not_do(step):
+    assert not by_walking(step, {"to": [2, 2]})
+    assert by_walking(step, {"face": "east"}) is (step == "Look at the sign" or "then look" in step)      # turning to it is a way of looking
+
+
+def did(*tools, ok=True):
+    return {"kind": "turn", "turn": 1, "actions": [{"tool": tool, "args": {"to": [1, 1]} if tool == "move" else {}, "ok": ok} for tool in tools]}
+
+
+def test_walking_only_ticks_off_walks():
+    plan = {"kind": "plan", "plan": "I want to rest.", "steps": ["Walk to [2, 2]", "Make a chair", "Sit on the chair"]}
+    assert progress([plan, did("move")])[1:] == (1, 0, 0, "")
+    assert progress([plan, did("move", "conjure_object", "move")])[1:] == (2, 0, 1, "")          # it still has to sit down
+    assert progress([plan, did("move", "conjure_object", "move"), did("use_object")])[1:] == (3, 0, 0, "done")
+    assert progress([plan, did("conjure_object")])[1:] == (2, 0, 0, "")                          # that walk wasn't needed
+    assert progress([plan, did("move", "move"), did("move", ok=False)])[1:] == (1, 1, 1, "")
+    ending = {**plan, "steps": ["Make a chair", "Walk to the corner"]}
+    assert progress([ending, did("conjure_object")])[1:] == (1, 0, 0, "") and progress([ending, did("conjure_object", "move")]).over == "done"
+    assert progress([plan, did(*["move"] * MAX_WALKS)]).over == "" and progress([plan, did(*["move"] * (MAX_WALKS + 1))]).over == "wandered"
+
+
+def test_a_robot_that_keeps_walking_is_told_and_then_takes_stock(tmp_path, monkeypatch):
+    walk = lambda x: says(call("move", to=[x, 0]))
+    model = FakeModel(plans(steps=("Walk to [1, 0]", "Make a vase")), *(walk(x) for x in (1, 2, 3, 2, 1)), plans("I want to rest."))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 8)
+        return list(mind.journal.entries)
+    entries = live(tmp_path, monkeypatch, model, steps)
+    said = [r["messages"][1]["content"] for r in model.asked]
+    assert said[2].endswith("1. Walk to [1, 0] (done)\n2. Make a vase (next)")
+    assert said[3].endswith("You walked, but action 2 is still to be done: Make a vase. Walking doesn't do it. Use the tool that does.")
+    assert [e["actions"][0]["done"] for e in entries if e["kind"] == "turn"] == [1] * 5
+    assert "4 walks in a row" in entries[6]["text"] and "you kept walking" in said[6] and offered(model.asked[6]) == {"make_plan"}
 
 
 def test_lists_of_actions_are_understood():
@@ -581,6 +629,28 @@ def test_the_robot_sees_what_it_looks_at(tmp_path, monkeypatch):
     memory = after["messages"][1]["content"]
     assert "You noticed: The wall is empty." in memory and "base64" not in memory         # it keeps the thought, not the picture
     assert left == []
+
+
+def test_the_robot_knows_its_own_work_when_it_looks_at_it(tmp_path, monkeypatch):
+    shape = {"name": "a", "shape": "ball", "width": 30, "color": "red"}
+    model = FakeModel(*(says(call("notice", noticed="Nice.")) for _ in range(3)))
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            page = asyncio.ensure_future(eyes(ws, []))
+            for tool, args in (("create_sculpture", {"at": [0, 2], "size": "medium"}), ("shape_sculpture", {"object": "sculpture_1", "title": "Rock</div>", "parts": [shape]}),
+                               ("paint_drawing", {"surface": "north wall", "picture": "<svg viewBox='0 0 4 3'><rect width='4' height='3'/></svg>", "title": "Dusk</div>"}),
+                               ("conjure_object", {"type": "vase", "at": [2, 2]})):
+                assert (await mind.session.run(tool, args))["ok"]
+            for n, target in enumerate(("sculpture_1", "north wall", "vase_1", "dusk_1")):
+                await client.post("/api/command", json={"tool": "look_at", "args": {"target": target}})
+                await until(lambda: len(model.asked) == n + 1)
+                await until(lambda: not mind.looking or not model.answers)
+            page.cancel()
+    live(tmp_path, monkeypatch, model, steps, sees=True)
+    first = [r["messages"][1]["content"][0]["text"].split("\n")[0] for r in model.asked]
+    assert first == ['YOU ARE LOOKING AT sculpture_1, your own sculpture "Rock"', "YOU ARE LOOKING AT the north wall", "YOU ARE LOOKING AT vase_1, sky blue vase",
+                     'YOU ARE LOOKING AT dusk_1, your own drawing "Dusk" on the north wall']
 
 
 def test_looking_without_a_page_or_a_model_that_sees(tmp_path, monkeypatch):

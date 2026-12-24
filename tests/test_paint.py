@@ -244,3 +244,12 @@ def test_paint_surface_points_to_murals(world):
     refuse(world, 'paint_surface(surface="floor")', "use paint_mural")
     refuse(world, 'paint_surface(surface="floor", pattern="constellations")', "use paint_mural")
     refuse(world, 'paint_mural(surface="north wall", at=[1, 1])', "size too")
+
+
+def test_stray_tags_are_left_out_of_titles(world):
+    run(world, """paint_drawing(surface="north wall", picture="<svg viewBox='0 0 4 3'><rect width='4' height='3'/></svg>", title="Sunset</div>", about="I <3 it.</p>")""")
+    layer = world.paint["sunset_1"]
+    assert layer.title == "Sunset" and layer.about == "I <3 it"
+    saved = json.loads(json.dumps(world.to_dict()))
+    saved["paint"][0]["title"] = "Sunset</div>"         # from before
+    assert World.from_dict(saved).paint["sunset_1"].title == "Sunset"

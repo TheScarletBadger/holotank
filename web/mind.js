@@ -102,7 +102,10 @@ function tickAll() {
       tick(box, done);
       box = element.querySelector('.steps');
       done = 0;
-    } else if (entry.kind === 'turn' && !entry.by_hand) done += entry.actions.filter(a => a.ok && a.tool !== 'finish_plan').length;
+    } else if (entry.kind === 'turn' && !entry.by_hand) {
+      // The server keeps count. Older logs don't have it: there, every action counted.
+      for (const action of entry.actions) done = action.done ?? done + (action.ok && action.tool !== 'finish_plan' ? 1 : 0);
+    }
   }
   tick(box, done);
 }

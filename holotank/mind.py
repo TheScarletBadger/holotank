@@ -5,6 +5,7 @@ import logging
 import re
 import time
 from collections import deque
+from typing import NamedTuple
 
 import aiohttp
 
@@ -91,6 +92,7 @@ You are standing at a piece of clay with both hands on it. What becomes of it is
 MAX_STEPS = 5             # actions in one plan. The system text and the tools below say "five" too
 CRAFT_TRIES = 3           # at a drawing or sculpture with mistakes in it
 MAX_FAILURES = 3          # tries that come to nothing before a plan is given up
+MAX_WALKS = 4             # walks in a row that don't bring a plan further before it is given up
 LINGER = 3                # seconds a book stays open after the thought about it
 SHOWN = 300               # log entries sent to a browser when it opens
 MAX_VIEWS = 300           # pictures of what it looked at that are kept
@@ -128,13 +130,13 @@ AREA_SIZE = numbers("[width, height] of the painted area in metres")
 ABILITIES = {
     "move": ("Walk somewhere, turn to face something, or both.",
              {"to": either('[x, y], a wall, a corner, or the id of an object or painted layer'), "face": FACING}, ()),
-    "conjure_object": ("Make an object appear.",
+    "conjure_object": ("Make an object appear, anywhere in the room. It works from where you are, without walking there first.",
                        {"type": words("What to make", SPECS), "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE,
                         "target": TARGET, "picture": PICTURE, "title": TITLE}, ("type", "at")),
-    "modify_object": ("Move, turn, recolour or resize an object that is in the room, or change the picture in a frame.",
+    "modify_object": ("Move, turn, recolour or resize an object that is in the room, or change the picture in a frame, from where you are.",
                       {"object": ITEM, "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE, "target": TARGET,
                        "picture": PICTURE, "title": TITLE}, ("object",)),
-    "remove_object": ("Make an object disappear.", {"object": ITEM}, ("object",)),
+    "remove_object": ("Make an object disappear, from where you are.", {"object": ITEM}, ("object",)),
     "use_object": ("Walk to an object and use it: sit on a seat, switch a light on or off, read a book or something from a bookcase, paint a picture on a "
                    "canvas, or write on a sign. For a canvas or sign you are then asked for the picture or text.", {"object": ITEM}, ("object",)),
     "create_sculpture": ("Walk to a spot and sculpt something of your own there, out of clay. You are then asked for the parts it is made of.",
@@ -177,7 +179,8 @@ def planning(sees):
     "actions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_STEPS, "description":
                 "One to five actions, in the order you will do them, each in a few plain words. One action is one thing your body does: "
                 "walk somewhere, make, change or remove one object, use one, make or change one sculpture, paint or strip one surface, "
-                f"{'look at something, ' if sees else ''}or wait. Using, painting or sculpting something includes walking to it, and making a sign includes writing on it"}},
+                f"{'look at something, ' if sees else ''}or wait. Making, changing and removing objects works from anywhere. Using, painting or sculpting something includes walking to it, "
+                "and making a sign includes writing on it. So walking is only an action of its own when you want to be somewhere"}},
     ("assessment", "objective", "actions"))]
 
 
@@ -327,29 +330,69 @@ def plan_size(plan):
     return len(plan.get("steps") or ()) or MAX_STEPS
 
 
+DOING = (r"sit|use|read|make|create|conjure|build|add|put|place|position|set|hang|install|bring|carry|arrange|rearrange|furnish|replace|"
+         r"paint|repaint|draw|cover|decorate|colou?r|recolou?r|sculpt|shape|reshape|carve|mou?ld|write|rewrite|reword|switch|light|"
+         r"turn (?:.*\b)?(?:on|off)|remove|delete|clear|strip|take(?! (?:\w+ )?(?:few )?steps?\b)|change|modify|adjust|resize|enlarge|shrink|"
+         r"rotate|open|wait|rest|relax|lie|pause")
+LOOKING_WORDS = r"look|see|view|admire|observe|examine|inspect|study|watch|check"
+OPENING = r"^(?:(?:first|then|next|now|finally|i|will|i'll|want to|let me|try to|and|go(?= (?:and )?(?:{0})\b)),?\s+)*"
+# "Move sofa_1 to the wall" is something else than "Move to the wall".
+SHIFTING = (r"^move (?!to\b|toward|closer|near|over|back|away|into|in\b|on\b|past|a?round|along|ahead|forward|beside|next|up|down|aside|behind|"
+            r"north|south|east|west|left|right|across|out|off|from|through|a (?:bit|little|few))\S.*\b(?:to|on|onto|into|under|next|beside|near|"
+            r"closer|away|against|between|behind)\b")
+
+
+def by_walking(step, args):
+    """Can a move carry out this step of a plan? Not if it asks for something another tool does, such as sitting or making something."""
+    text = re.sub(OPENING.format(DOING), "", " ".join(step.lower().split()))
+    if re.search(rf"(?:^|\b(?:and|then)\s+|[,;]\s*)(?:{DOING})\b", text) or re.search(SHIFTING, text):
+        return False
+    # Models that can't look at pictures look at something by turning to it.
+    return "to" not in (args or {}) or not re.search(rf"(?:^|\b(?:and|then)\s+|[,;]\s*)(?:{LOOKING_WORDS})\b", text)
+
+
+class Progress(NamedTuple):
+    plan: dict | None = None
+    done: int = 0           # how many of its steps
+    failed: int = 0         # tries that came to nothing
+    walks: int = 0          # since the last step that was done, without doing the next one
+    over: str = ""          # why it is over: "ended", "done", "failed" or "wandered"
+
+
 def progress(life):
-    """The latest plan, how many of its actions are done, how many tries failed, and why it is over ("" while it isn't)."""
-    done, failed, ended = 0, 0, False
-    for entry in reversed(life):
-        if entry["kind"] == "plan":
-            over = "ended" if ended else "done" if done >= plan_size(entry) else "failed" if failed >= MAX_FAILURES else ""
-            return entry, done, failed, over
+    """How far the latest plan has come."""
+    start = next((n for n in range(len(life) - 1, -1, -1) if life[n]["kind"] == "plan"), None)
+    if start is None:
+        return Progress()
+    plan, done, failed, walks, ended, wandered = life[start], 0, 0, 0, False, False
+    size = plan_size(plan)
+    steps = plan.get("steps") or [""] * size
+    for entry in life[start + 1:]:
         if entry.get("by_hand"):
             continue
         for action in entry["actions"]:
             if action["tool"] == "finish_plan" and action["ok"]:
                 ended = True
-            else:
-                done += action["ok"] is True
-                failed += action["ok"] is False
+            elif action["ok"] is False:
+                failed += 1
+            elif action["ok"] and done < size:
+                if action["tool"] != "move":
+                    # Things can be done without the walk that was planned before them.
+                    done = next((n for n in range(done, size) if not by_walking(steps[n], {"to": 0})), done)
+                elif not by_walking(steps[done], action["args"]):
+                    walks += 1
+                    wandered = wandered or walks >= MAX_WALKS
+                    continue
+                done, walks = done + 1, 0
         failed += "said" in entry       # a turn without any action
-    return None, 0, 0, ""
+    over = "ended" if ended else "done" if done >= size else "failed" if failed >= MAX_FAILURES else "wandered" if wandered else ""
+    return Progress(plan, done, failed, walks, over)
 
 
 def current_plan(life):
     """The plan being carried out and how many of its actions are done, or (None, 0)."""
-    plan, done, _, over = progress(life)
-    return (None, 0) if over or not plan else (plan, done)
+    now = progress(life)
+    return (None, 0) if now.over or not now.plan else (now.plan, now.done)
 
 
 def remember(entry, longest=100_000):
@@ -572,7 +615,7 @@ class Mind:
     # -- what the browser sees
 
     def status(self):
-        plan, done, _, over = progress(self.journal.life())
+        plan, done, _, _, over = progress(self.journal.life())
         if over and not self.reading and not self.looking:       # the last action of a plan can be one of these, which take a while
             plan = None
         return {"type": "mind", "state": self.state, "detail": self.detail, "running": self.wanted,
@@ -811,8 +854,16 @@ class Mind:
                     break       # that was the last one
         finally:
             await self.write(entry)
-        if self.life == life and progress(self.journal.life())[3] == "failed":
-            await self.note(f"{MAX_FAILURES} tries failed, so the robot gives up this plan and takes stock.")
+        why = {"failed": f"{MAX_FAILURES} tries failed", "wandered": f"{MAX_WALKS} walks in a row didn't bring the plan any further"}
+        over = progress(self.journal.life()).over
+        if self.life == life and over in why:
+            await self.note(f"{why[over]}, so the robot gives up this plan and takes stock.")
+
+    def settle(self, entry, action, ok, result):
+        """Note how an action turned out, and how much of the plan is done now."""
+        action["ok"], action["result"] = ok, result
+        if not entry.get("by_hand"):
+            action["done"] = progress(self.journal.life()).done
 
     async def act(self, entry, tool, args):
         args = args and tidy(args)
@@ -841,7 +892,7 @@ class Mind:
             ok, result = done["ok"], done["message"]
             if done.get("poem"):
                 action["poem"] = done["poem"]
-        action["ok"], action["result"] = ok, result
+        self.settle(entry, action, ok, result)
         await self.write(entry, finished=False)
         if action.get("poem"):
             await self.ponder(entry, action)
@@ -890,7 +941,7 @@ class Mind:
                 picture = await self.session.look(view)
             if self.life != life:
                 return False
-            action["ok"], action["result"] = bool(picture), f"Looked at {view['name']}."
+            self.settle(entry, action, bool(picture), f"Looked at {view['name']}.")
             if not picture:
                 action["result"] = "Error: " + ("You can't see right now. Your other senses still work." if connection.sees else
                                                 "Your eyes don't work, because the chosen model can't look at pictures. Your other senses do.")
@@ -899,8 +950,12 @@ class Mind:
             action["view"] = self.keep_view(f"{entry['id']}-{len(entry['actions'])}", picture)
             await self.write(entry, finished=False)
             await self.session.broadcast(self.status())
-            plan, item = progress(self.journal.life())[0], self.session.world.items.get(view["name"])
-            what = f"{view['name']}, {self.session.world.name(item)}{self.session.world.contents(item)}" if item else view["name"]
+            plan, item = progress(self.journal.life()).plan, self.session.world.items.get(view["name"])
+            layer, what = self.session.world.paint.get(view["name"]), view["name"]
+            if item:
+                what += f", {'your own ' if item.kind == 'sculpture' and item.parts else ''}{self.session.world.name(item)}{self.session.world.contents(item)}"
+            elif layer:
+                what += f", your own {layer.looks()} on the {layer.surface}"
             message = (f"YOU ARE LOOKING AT {what}\nIt is {view['far']:.1f} m from your eyes. You are not in the picture yourself. Where nothing is "
                        "painted, the room shows its dark grid with blue lines."
                        + (f"\n\nYOUR PLAN\n{plan['plan']}" if plan and not entry.get("by_hand") else ""))
@@ -989,15 +1044,18 @@ class Mind:
     @staticmethod
     def intent(history):
         """The end of the message: where the robot is with its plan."""
-        plan, done, failed, over = progress(history)
+        plan, done, failed, walks, over = progress(history)
         if plan is None:
             return "None. Take stock and make one."
         if over:
             return {"done": "None. You have done every action of the last one.", "ended": "None. You ended the last one.",
-                    "failed": f"None. You gave up the last one after {failed} failed tries."}[over] + " Take stock and make the next one."
+                    "failed": f"None. You gave up the last one after {failed} failed tries.",
+                    "wandered": "None. You gave up the last one, because you kept walking without doing its next action."}[over] + " Take stock and make the next one."
         marks = {done: " (next)", **{n: " (done)" for n in range(done)}}
         steps = "".join(f"\n{n + 1}. {step}{marks.get(n, '')}" for n, step in enumerate(plan.get("steps") or ()))
         text = plan["plan"] + (steps or f"\n{done} of at most {MAX_STEPS} actions done.")
+        if walks:
+            text += f"\nYou walked, but action {done + 1} is still to be done: {plan['steps'][done]}. Walking doesn't do it. Use the tool that does."
         return text + (f"\n{failed} of your tries failed. After {MAX_FAILURES} the plan is over." if failed else "")
 
     def message(self, history, limit, offered, intent):

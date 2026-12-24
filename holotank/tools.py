@@ -19,7 +19,7 @@ from .placement import (as_kind, as_name, as_point, corner_name, corner_point, f
 from .poems import pick
 from .sculpt import WIDEST, build, change, complete, dimensions, read_parts, scale_for
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
-                    facing as facing_text, fmt, point, seat_height)
+                    facing as facing_text, fmt, plain, point, seat_height)
 
 NO_FACING = "A spotlight has no facing, so that was ignored. Aim it with target, such as target=[0, 2]."
 NO_TARGET = "Only a spotlight has a target, so that was ignored."
@@ -186,7 +186,7 @@ def sculpture_height(size):
 
 def short(text, longest):
     """A title or sentence of the model's, on one line, or None."""
-    return " ".join(str(text or "").replace('"', "'").split())[:longest] or None
+    return " ".join(plain(str(text or "")).replace('"', "'").split())[:longest] or None
 
 
 def pick_picture(item, picture, title, notes):
@@ -243,7 +243,7 @@ def move(world, to=None, face=None):
     """Walk to a point, wall or object, and optionally turn to face something."""
     if to is None and face is None:
         raise ToolError('move needs "to", "face" or both, such as move(to=[3, -2], face="north").')
-    path, goal, name, heading, blocked, near = [], world.origin, None, None, False, ()
+    path, goal, name, heading, blocked, near, taken = [], world.origin, None, None, False, (), None
     layer = find_layer(world, to) if isinstance(to, str) else None
     if layer:
         name = layer.id
@@ -289,6 +289,12 @@ def move(world, to=None, face=None):
     end = path[-1] if path else world.origin
     if not near:
         blocked = math.dist(end, goal) > 0.02
+    if blocked and to is not None and not isinstance(to, str):
+        # Something stands on that spot, or too close to it. Next to that is where the robot meant to go.
+        there = [b for b in world.solids if b.contains(*goal, RADIUS) and b.contains(*end, RADIUS + 0.45)]
+        if there:
+            taken = min(there, key=lambda b: (not b.contains(*goal), math.dist(goal, b.pos)))
+            blocked, heading = False, bearing(end, taken.pos)
     if face is not None:
         heading = heading_to(world, face, end)
     was_there = to is not None and not path and not blocked and not world.sitting
@@ -308,6 +314,9 @@ def move(world, to=None, face=None):
             return f"Turned at {at}."
         if blocked:
             return f"Stopped at {at}. Could not reach {name}: {reason}. {fmt(math.dist(world.pos, goal))} m short."
+        if taken:
+            why = (f"which stands at {point(taken.pos)}" if taken.contains(*goal) else f"as close to {point(goal)} as there is room for you")
+            return f"{'Already' if was_there else 'Arrived'} beside {taken.id}, {why}. {'You are' if was_there else 'Now'} at {at}."
         if was_there:
             return f"Already at {at}."
         return f"Arrived at {name}. Now at {at}." if isinstance(to, str) else f"Arrived at {at}."

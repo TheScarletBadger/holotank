@@ -6,6 +6,7 @@ Headings are compass degrees: 0 = north, 90 = east. An object's heading is the w
 import heapq
 import json
 import math
+import re
 import zlib
 from dataclasses import asdict, dataclass, replace
 
@@ -180,6 +181,11 @@ def facing(heading):
     name = eight_way(COMPASS, heading)
     off = abs(angle_diff(heading, COMPASS.index(name) * 45))
     return name if off < 3 else f"{name} ({round(heading) % 360} degrees)"
+
+
+def plain(text):
+    """Text without the bits of HTML that models sometimes leave in it."""
+    return re.sub(r"</?[a-z][a-z0-9]*(?:\s[^<>]*)?/?>", "", text, flags=re.I).strip()
 
 
 def smooth(t):
@@ -610,12 +616,13 @@ class World:
                     raise ValueError(f"bad parts in {item.id}: {error}") from None
             if not all(math.isfinite(v) for v in (item.x, item.y, item.z, item.w, item.d, item.h, item.heading, item.tx, item.ty)):
                 raise ValueError(f"bad numbers in {item.id}")
-            world.items[item.id] = item
+            world.items[item.id] = replace(item, title=item.title and plain(item.title))
         for item in world.items.values():
             if item.on and item.on not in world.items:
                 raise ValueError(f"{item.id} stands on something missing")
         from .paint import SURFACES, Layer
-        layers = [Layer(**{**fields, "colors": tuple(fields["colors"])}) for fields in data.get("paint", [])]
+        layers = [Layer(**{**fields, "colors": tuple(fields["colors"]), "title": plain(fields.get("title") or "") or None})
+                  for fields in data.get("paint", [])]
         if any(layer.surface not in SURFACES or not all(map(math.isfinite, (layer.u, layer.v, layer.w, layer.h, layer.repeat)))
                for layer in layers):
             raise ValueError("bad paint")
