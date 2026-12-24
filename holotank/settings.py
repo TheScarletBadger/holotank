@@ -32,7 +32,7 @@ def clean_address(value, kind="openai"):
     """The start of the server's address. Pasting in a longer one, ending in /v1 or similar, is fine."""
     text = str(value).strip().rstrip("/")
     if not text:
-        raise SettingsError("Enter the server's address, such as 192.168.1.6:1234.")
+        raise SettingsError("Enter the server's address, such as 192.168.0.20:1234.")
     if "://" not in text:
         text = "http://" + text
     try:
@@ -41,7 +41,7 @@ def clean_address(value, kind="openai"):
     except ValueError:
         parts = None
     if not parts or parts.scheme not in ("http", "https") or not parts.hostname or parts.netloc.endswith(":") or re.search(r"\s", text):
-        raise SettingsError(f'"{value}" is not an address. Write it like 192.168.1.6:1234.')
+        raise SettingsError(f'"{value}" is not an address. Write it like 192.168.0.20:1234.')
     path = re.sub(r"/v1$", "", parts.path) if kind == "openai" else ""      # hosted services often live under a path
     return f"{parts.scheme}://{parts.netloc}{path}"
 

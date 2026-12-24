@@ -949,14 +949,14 @@ def test_corners_directions_and_waiting():
 
 
 @pytest.mark.parametrize("typed,address", [
-    ("192.168.1.6:1234", "http://192.168.1.6:1234"), (" http://pc:1234/v1/ ", "http://pc:1234"), ("https://x.ai/api/v1", "https://x.ai/api"),
+    ("192.168.0.20:1234", "http://192.168.0.20:1234"), (" http://pc:1234/v1/ ", "http://pc:1234"), ("https://x.ai/api/v1", "https://x.ai/api"),
     ("localhost:11434", "http://localhost:11434")])
 def test_addresses(typed, address):
     assert clean_address(typed) == address
 
 
 def test_local_servers_keep_only_the_host():
-    assert clean_address("http://192.168.1.6:1234/api/v1/models", "lmstudio") == "http://192.168.1.6:1234"
+    assert clean_address("http://192.168.0.20:1234/api/v1/models", "lmstudio") == "http://192.168.0.20:1234"
 
 
 @pytest.mark.parametrize("bad", ["", "ftp://x", "http://", "a b:1", "pc:port"])
@@ -1075,7 +1075,7 @@ def test_ollama():
         return show(request)
 
     async def tags(_):
-        return web.json_response({"models": [{"name": "gemma4:12b", "size": 8, "details": {"quantization_level": "Q4_0"}}]})
+        return web.json_response({"models": [{"name": "example:latest", "size": 8, "details": {"quantization_level": "Q4_0"}}]})
 
     async def ps(_):
         return web.json_response({"models": []})
@@ -1086,8 +1086,8 @@ def test_ollama():
         return models, connection.sees and await connection.chat("s", "m", ACTING, 0.7, 2000, JPEG)
 
     models, reply = with_fake([web.get("/api/tags", tags), web.get("/api/ps", ps), web.post("/api/show", shown), web.post("/api/chat", chat)],
-                              "ollama", {"model": "gemma4:12b", "gpu": 0.5}, steps)
-    assert models == [{"id": "gemma4:12b", "name": "gemma4:12b", "loaded": False, "size": 8, "max_context": 131072, "tools": True, "sees": True, "quant": "Q4_0"}]
+                              "ollama", {"model": "example:latest", "gpu": 0.5}, steps)
+    assert models == [{"id": "example:latest", "name": "example:latest", "loaded": False, "size": 8, "max_context": 131072, "tools": True, "sees": True, "quant": "Q4_0"}]
     assert reply.calls == [("wait", {"seconds": 2})] and reply.reasoning == "Hm." and reply.prompt_tokens == 900
     assert asked[1]["options"] == {"num_ctx": 8192, "num_gpu": 24, "temperature": 0.7, "num_predict": 2000} and asked[1]["think"] is True
     assert asked[1]["messages"][1] == {"role": "user", "content": "m", "images": [base64.b64encode(JPEG).decode()]}
@@ -1134,10 +1134,10 @@ class FakeToolkit:
 
 
 @pytest.mark.parametrize("loaded,did", [
-    ([("gemma", 8192, 1.0)], []), ([("gemma", 8192, "max")], []),
-    ([("gemma", 4096, 1.0)], ["unload gemma", "load gemma 8192 1.0 True"]),
-    ([("gemma", 8192, 0.5)], ["unload gemma", "load gemma 8192 1.0 True"]),
-    ([("other", 4096, 1.0)], ["load gemma 8192 1.0 None"]),         # someone else's model is left alone
+    ([("example", 8192, 1.0)], []), ([("example", 8192, "max")], []),
+    ([("example", 4096, 1.0)], ["unload example", "load example 8192 1.0 True"]),
+    ([("example", 8192, 0.5)], ["unload example", "load example 8192 1.0 True"]),
+    ([("other", 4096, 1.0)], ["load example 8192 1.0 None"]),         # someone else's model is left alone
 ])
 def test_lm_studio_loads_only_when_it_must(monkeypatch, loaded, did):
     toolkit = FakeToolkit(loaded)
@@ -1145,7 +1145,7 @@ def test_lm_studio_loads_only_when_it_must(monkeypatch, loaded, did):
 
     async def models(_):
         return web.json_response({"models": [{"type": "llm", "key": k, "loaded_instances": [{"id": k}] if k in toolkit.memory else [],
-                                              "capabilities": {"trained_for_tool_use": True, "vision": k == "gemma"}, "max_context_length": 9000} for k in ("gemma", "other")]
+                                              "capabilities": {"trained_for_tool_use": True, "vision": k == "example"}, "max_context_length": 9000} for k in ("example", "other")]
                                   + [{"type": "embedding", "key": "e"}]})
     told = []
 
@@ -1159,9 +1159,9 @@ def test_lm_studio_loads_only_when_it_must(monkeypatch, loaded, did):
         await following.prepare(told.append, connection)
         assert (connection.sees, following.sees) == (True, False)
         return found, connection.instance, toolkit.did[:before], toolkit.did[before:]
-    found, instance, first, then = with_fake([web.get("/api/v1/models", models)], "lmstudio", {"model": "gemma"}, steps)
-    assert [m["id"] for m in found] == ["gemma", "other"] and instance == "gemma"
-    assert first == did and "unload gemma" in then and then[-1].startswith("load other 5000")
+    found, instance, first, then = with_fake([web.get("/api/v1/models", models)], "lmstudio", {"model": "example"}, steps)
+    assert [m["id"] for m in found] == ["example", "other"] and instance == "example"
+    assert first == did and "unload example" in then and then[-1].startswith("load other 5000")
     assert ("Loading the model, 50%" in told)
 
 
@@ -1172,7 +1172,7 @@ def test_lm_studio_load_failure_is_explained(monkeypatch):
         return web.json_response({"models": []})
 
     async def steps(connection):
-        with pytest.raises(ConnectionProblem, match="could not load gemma: not enough memory") as caught:
+        with pytest.raises(ConnectionProblem, match="could not load example: not enough memory") as caught:
             await connection.prepare(lambda text: None)
         assert caught.value.lasting
-    with_fake([web.get("/api/v1/models", models)], "lmstudio", {"model": "gemma"}, steps)
+    with_fake([web.get("/api/v1/models", models)], "lmstudio", {"model": "example"}, steps)
