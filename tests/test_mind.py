@@ -24,6 +24,9 @@ from helpers import run
 
 
 def call(name, **args):
+    """A tool call as the model makes it. Everything conjured needs a direction; facing=None leaves it out."""
+    if name == "conjure_object":
+        args.setdefault("facing", "south")
     return {"id": "1", "type": "function", "function": {"name": name, "arguments": json.dumps(args)}}
 
 
@@ -157,7 +160,7 @@ def test_plans_are_made_carried_out_and_finished(tmp_path, monkeypatch):
     assert model.asked[0]["messages"][0]["role"] == "system" and "every choice is yours" in model.asked[0]["messages"][0]["content"]
     assert said[0].startswith("WHAT YOU REMEMBER\nYou took stock and thought: It is bare.\n\n") and said[0].endswith('YOUR PLAN\nNone yet. You took stock and thought: "It is bare." Now make one.')
     assert f"YOUR PLAN\n{cosy}\n1. Make a sofa (next)" in said[1] and f"You took stock and thought: It is bare.\nYour plan: {cosy}\n1. Make a sofa\n2." in said[1]
-    assert "Turn 1. You did: conjure_object, type: \"sofa\", at: [0, 2]\nResult: Conjured sofa_1" in said[2]
+    assert "Turn 1. You did: conjure_object, type: \"sofa\", at: [0, 2], facing: \"south\"\nResult: Conjured sofa_1" in said[2]
     assert said[3].endswith("3. Walk (done)\n4. Rest (next)\n5. Look")
     assert "You ended the plan: It feels like home." in said[4] and said[4].endswith('None. You ended the last one. You took stock and thought: "It is bare." Now make the next one.')
     order = [said[2].index(w) for w in ("WHAT YOU REMEMBER", "WHAT YOU SENSE NOW", "YOUR PLAN\n")]
@@ -364,6 +367,33 @@ def test_a_plan_in_plain_words_counts_and_no_plan_is_trouble(tmp_path, monkeypat
     assert entries[0]["plan"] == "I want to paint it blue." and entries[0]["steps"] == []
     assert "already have a plan" in entries[1]["actions"][0]["result"]
     assert [e["kind"] for e in entries[3:]] == ["note"] * 4 and "without making a plan" in entries[3]["text"]
+
+
+@pytest.mark.parametrize("kind", SPECS)
+def test_the_robot_has_to_say_which_way_everything_faces(kind, tmp_path, monkeypatch):
+    at = "north wall" if SPECS[kind].wall else [2, 2]
+    model = FakeModel(plans(), says(call("conjure_object", type=kind, at=at, facing=None)), says(call("conjure_object", type=kind, at=at, facing=" ")),
+                      says(call("conjure_object", type=kind, at=at, facing="south")))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(mind.session.world.items) == 1)
+        return [e["actions"][0] for e in mind.journal.entries if e["kind"] == "turn"], mind.session.world.items
+    (first, second, third), items = live(tmp_path, monkeypatch, model, steps)
+    for refused in (first, second):
+        assert refused["ok"] is False and refused["result"].startswith("Error: Nothing was made, because you didn't say which way it should face.")
+    assert "Nothing was made" in model.asked[2]["messages"][1]["content"]
+    assert f"{kind}_1" in items and items[f"{kind}_1"].heading == 180 and "ignored" not in (third["result"] or "")
+
+
+def test_a_direction_can_be_left_out_by_hand(tmp_path, monkeypatch):
+    async def steps(mind, client):
+        done = await (await client.post("/api/command", json={"text": 'conjure_object(type="desk", at=[0, 2])'})).json()
+        assert done["ok"] and done["message"].endswith("facing south.")
+    live(tmp_path, monkeypatch, FakeModel(), steps)
+    told = {s["function"]["name"]: s["function"]["parameters"] for s in ACTING}
+    assert "facing" in told["conjure_object"]["required"] and "Every object needs one" in told["conjure_object"]["properties"]["facing"]["description"]
+    assert "facing" not in told["modify_object"]["required"] + told["create_sculpture"]["required"]
 
 
 def test_a_failed_step_stops_the_ones_after_it(tmp_path, monkeypatch):

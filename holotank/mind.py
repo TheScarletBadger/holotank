@@ -101,6 +101,8 @@ def in_character(told, personality):
     return f"{BODY}\n\nYOUR PERSONALITY\n{personality}{told[len(BODY):]}" if personality else told
 
 
+NO_FRONT = ('Error: Nothing was made, because you didn\'t say which way it should face. Give facing: an object, wall or [x, y] to face, '
+            'or a direction such as "south".')
 MAX_STEPS = 5             # actions in one plan. The system text and the tools below say "five" too
 CRAFT_TRIES = 3           # at a drawing or sculpture with mistakes in it
 MAX_FAILURES = 3          # tries that come to nothing before a plan is given up
@@ -130,6 +132,7 @@ def either(text):
 ITEM = words('An object\'s id, such as "sofa_1"')
 WHERE = either('[x, y], or words such as "north wall", "north-east corner", "on table_1", "left of sofa_1", "under window_1"')
 FACING = either('A direction such as "south", or an object, wall or [x, y] to face')
+FRONT = either('Which way its front points: an object, wall or [x, y] to face, such as "desk_1", or a direction such as "south". Every object needs one')
 COLOR = words('A colour name or "#rrggbb"')
 SIZE = either('"small", "medium" or "large", or a list of numbers in metres: [width, depth, height], [width, depth] for rugs, '
               '[width, height] for things on walls')
@@ -143,8 +146,8 @@ ABILITIES = {
     "move": ("Walk somewhere, turn to face something, or both.",
              {"to": either('[x, y], a wall, a corner, or the id of an object or painted layer'), "face": FACING}, ()),
     "conjure_object": ("Make an object appear, anywhere in the room. It works from where you are, without walking there first.",
-                       {"type": words("What to make", SPECS), "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE,
-                        "target": TARGET, "picture": PICTURE, "title": TITLE}, ("type", "at")),
+                       {"type": words("What to make", SPECS), "at": WHERE, "facing": FRONT, "color": COLOR, "size": SIZE,
+                        "target": TARGET, "picture": PICTURE, "title": TITLE}, ("type", "at", "facing")),
     "modify_object": ("Move, turn, recolour or resize an object that is in the room, or change the picture in a frame, from where you are.",
                       {"object": ITEM, "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE, "target": TARGET,
                        "picture": PICTURE, "title": TITLE}, ("object",)),
@@ -927,6 +930,8 @@ class Mind:
         elif tool not in TOOLS:
             able = [t["function"]["name"] for t in TOLD[self.connection.sees][2]]
             ok, result = False, f'Error: There is no tool called "{tool}". Tools: {", ".join(able)}.'
+        elif tool == "conjure_object" and "facing" not in args:
+            ok, result = False, NO_FRONT        # by hand it can be left out
         else:
             if tool == "paint_mural":       # models add colours here, but those are asked for with the picture
                 action["args"] = args = {k: v for k, v in args.items() if k in ABILITIES[tool][1]}

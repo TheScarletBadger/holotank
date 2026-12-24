@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 
 from .catalogue import ALIASES, HANG_HEIGHT, SPECS, label
-from .world import COMPASS, HALF, HEIGHT, RADIUS, WALLS, ToolError, bearing, point
+from .world import COMPASS, HALF, HEIGHT, RADIUS, WALLS, ToolError, angle_diff, bearing, point
 
 TOUCH = 0.02       # gap left between furniture and a wall
 BESIDE = 0.1       # gap between neighbours
@@ -298,13 +298,24 @@ def options_for(world, item, at):
     return [o for group in zip(*(r + [None] * (max(map(len, rows)) - len(r)) for r in rows)) for o in group if o]
 
 
+def on_the_wall(world, item, facing, notes):
+    """Something on a wall always faces into the room. Say so if it was meant to face another way."""
+    if facing is not None:
+        try:
+            wanted = heading_to(world, facing, item.pos, "facing")
+        except ToolError:
+            wanted = None
+        if wanted is None or abs(angle_diff(wanted, item.heading)) > 60:
+            notes.append(f"A {label(item.kind)} always faces into the room, so facing was ignored.")
+    return item
+
+
 def place(world, item, at, facing, skip, notes):
     """Settle where an item goes. Returns the placed Item, or raises ToolError saying why it won't fit.
     A spot that nearly works is swapped for the nearest one that does, and `notes` says so."""
-    first = None
-    if facing is not None and item.spec.wall:
-        notes.append(f"A {label(item.kind)} always faces into the room, so facing was ignored.")
-        facing = None
+    first = meant = None
+    if item.spec.wall:
+        facing, meant = None, facing
     for position, usual, extra in options_for(world, item, at):
         heading = usual
         if facing is not None:
@@ -314,12 +325,12 @@ def place(world, item, at, facing, skip, notes):
         placed = replace(item, x=round(x, 4), y=round(y, 4), heading=round(heading, 2) % 360, **extra)
         reason = problem(world, placed, skip)
         if reason is None:
-            return placed
+            return on_the_wall(world, placed, meant, notes)
         first = first or (placed, reason)
     placed, reason = first
     better = nearest_fit(world, placed, skip)
     if better and math.dist(better.pos, placed.pos) <= NUDGE + 1e-6:
         notes.append(f"Placed it {math.dist(better.pos, placed.pos):.1f} m from {point(placed.pos)}, because {reason} there.")
-        return better
+        return on_the_wall(world, better, meant, notes)
     hint = f" The nearest spot that works is {point(better.pos)}." if better else " There is no free spot near there."
     raise ToolError(f"It doesn't fit: {reason}." + (hint if not placed.on else ""))

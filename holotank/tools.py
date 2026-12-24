@@ -21,7 +21,7 @@ from .sculpt import WIDEST, build, change, complete, dimensions, read_parts, sca
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
                     facing as facing_text, fmt, plain, point, seat_height)
 
-NO_FACING = "A spotlight has no facing, so that was ignored. Aim it with target, such as target=[0, 2]."
+LEAN = 1.5                # metres to the side that a spotlight shines when it faces a direction
 NO_TARGET = "Only a spotlight has a target, so that was ignored."
 NO_PICTURE = "Only a picture frame has a picture and a title, so those were ignored."
 IN_PARTS = "The colours of a sculpture are in its parts. Change those with modify_sculpture."
@@ -222,14 +222,20 @@ def floor_target(world, value, name):
     return as_point(value, name)
 
 
-def aim(world, item, at, target):
-    """Set where a spotlight shines from and to."""
+def aim(world, item, at, target, facing=None):
+    """Set where a spotlight shines from and to. Without a target it shines at what it faces, or leans in that direction."""
     straight = math.dist(item.pos, (item.tx, item.ty)) < 0.02
     if at is not None:
         x, y = floor_target(world, at, "at")
         item = replace(item, x=x, y=y)
         if target is None and straight:
             item = replace(item, tx=x, ty=y)
+    if target is None and facing is not None and not (isinstance(facing, str) and as_name(facing) in ("down", "floor", "the floor")):
+        try:
+            target = floor_target(world, facing, "facing")
+        except ToolError:
+            a = math.radians(heading_to(world, facing, item.pos, "facing") or 0)
+            target = [max(-HALF, min(HALF, v)) for v in (item.x + math.sin(a) * LEAN, item.y + math.cos(a) * LEAN)]
     if target is not None:
         x, y = floor_target(world, target, "target")
         item = replace(item, tx=x, ty=y)
@@ -357,9 +363,7 @@ def conjure_object(world, type, at=None, facing=None, color=None, size=None, tar
     if size is not None:
         item = pick_size(item, size, notes)
     if kind == "spotlight":
-        if facing is not None:
-            notes.append(NO_FACING)
-        item = aim(world, item, at if at is not None else target if target is not None else list(world.pos), target)
+        item = aim(world, item, at if at is not None else target if target is not None else list(world.pos), target, facing)
     else:
         if target is not None:
             notes.append(NO_TARGET)
@@ -400,9 +404,7 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
     kids = world.children(old.id)
     skip = {old.id, *(k.id for k in kids)}
     if old.kind == "spotlight":
-        if facing is not None:
-            notes.append(NO_FACING)
-        item = aim(world, item, at, target)
+        item = aim(world, item, at, target, facing)
     elif at is not None:
         item = place(world, item, at, facing, skip, notes)
     elif facing is not None or size is not None:

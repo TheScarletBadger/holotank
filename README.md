@@ -90,7 +90,7 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `move(to=[3, -2])` | Walk to a point. If something stands there, the robot goes up to it |
 | `move(to="north wall")`, `move(to="north-east corner")`, `move(to="sofa_1")` | Walk up to a wall, corner or object and face it |
 | `move(to=[3, -2], face="east")`, `move(face="south")` | Face a direction, wall, object or point |
-| `conjure_object(type="sofa", at="north wall")` | Make an object. Optional: `facing`, `color`, `size` |
+| `conjure_object(type="sofa", at="north wall")` | Make an object. Optional: `color`, `size` and `facing`, which the robot always has to give |
 | `conjure_object(type="spotlight", at=[0, 4], target=[0, 2])` | A beam from the ceiling to the floor |
 | `conjure_object(type="picture_frame", at="north wall", picture="<svg ...>...</svg>", title="Stormy sea")` | A frame with a drawing or a pattern (`picture="damask"`). Without `picture` it gets a ready-made one |
 | `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size`, a spotlight's `target` or a frame's `picture` and `title` |
@@ -113,6 +113,9 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 
 **Types:** chair, armchair, sofa, stool, table, coffee_table, desk, bookcase, book, floor_lamp, table_lamp, lantern,
 spotlight, rug, potted_plant, vase, picture_frame, sign, clock, canvas.
+
+**Directions for `facing`:** a direction such as `"south"` or `"north-east"`, or something to face: an object, a wall, a corner or
+`[x, y]`. A spotlight shines at what it faces, unless it has a `target`. Things on a wall always face into the room.
 
 **Places for `at`:** `[x, y]`, `"north wall"`, `"north-east corner"`, `"centre"`, `"on table_1"`, `"under table_1"`,
 `"above sofa_1"`, and `"left of"`, `"right of"`, `"in front of"`, `"behind"` or `"next to"` an object. Left and right are

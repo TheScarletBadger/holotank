@@ -123,7 +123,7 @@ def test_small_misfits_are_put_right_and_mentioned(world):
     assert "facing was ignored" in text and "red" in text
     refuse(world, 'modify_object(object="picture_frame_1", facing="east")', "always faces into the room")
     assert "Only a spotlight" in run(world, 'conjure_object(type="stool", at=[-4, 4], target=[1, 1])')
-    assert "has no facing" in run(world, 'conjure_object(type="spotlight", at=[0, 0], facing="north")')
+    assert "to the floor at [0.0, 1.5]" in run(world, 'conjure_object(type="spotlight", at=[0, 0], facing="north")')
     assert conjure(world, type="table", at=[-3, 2], size=[2, 1]).h == SPECS["table"].h
     text = run(world, 'modify_object(object="table_1", at=[-4.9, 2])')
     assert "Placed it" in text and problem(world, world.items["table_1"], {"table_1"}) is None
@@ -290,7 +290,7 @@ def test_a_book_keeps_its_poem_and_closes(world):
     book = conjure(world, type="book", at="on desk_1", color="navy")
     other = conjure(world, type="book", at=[-2, -2])
     assert book.on == "desk_1" and book.poem in POEMS and other.poem not in (None, book.poem)
-    assert f"- book_1: navy book, containing {book.poem}, on desk_1 at [2.0, 0.0]." in world.describe()
+    assert f"- book_1: navy book, containing {book.poem}, on desk_1 at [2.0, 0.0], facing south." in world.describe()
     assert run(world, 'use_object(object="book_1")') == f"Read {book.poem}."
     assert world.gesture["kind"] == "read" and world.gesture["object"] == "book_1" and world.gesture["cover"] == COLORS["navy"]
     assert world.pose()["gesture"] is world.gesture and math.dist(world.pos, book.pos) < 1.2
@@ -539,3 +539,29 @@ def test_looking_up_down_and_from_a_seat(world):
     assert world.looking["eye"][2] == pytest.approx(1.15 + world.pose()["seat"] - 0.41, abs=0.002)
     refuse(world, 'look_at(target="banana")', 'nothing called "banana"')
     refuse(world, "look_at(target=[0, 0, 9])", "target must be")
+
+
+@pytest.mark.parametrize("kind", SPECS)
+def test_everything_can_be_given_a_direction(world, kind):
+    conjure(world, type="stool", at=[-2, 2])
+    if SPECS[kind].wall:            # these can only face into the room
+        assert "ignored" not in run(world, f'conjure_object(type="{kind}", at="north wall", facing="stool_1")')
+        assert "always faces into the room" in run(world, f'conjure_object(type="{kind}", at="east wall", facing="east")')
+        return
+    text = run(world, f'conjure_object(type="{kind}", at=[2, 2], facing="stool_1")')
+    item = list(world.items.values())[-1]
+    if kind == "spotlight":         # shines at it
+        assert (item.tx, item.ty) == (-2, 2) and "to the floor at [-2.0, 2.0]" in text
+    else:
+        assert item.heading == 270 and "facing west" in text and "facing west" in world.describe_item(item)
+
+
+@pytest.mark.parametrize("facing, shines", [('"down"', (1, 1)), ('"east"', (2.5, 1)), ("[3, -2]", (3, -2)), ('"south wall"', (1, -0.5)), ('"centre"', (0, 0))])
+def test_a_spotlight_shines_the_way_it_faces(world, facing, shines):
+    run(world, f'conjure_object(type="spotlight", at=[1, 1], facing={facing})')
+    light = world.items["spotlight_1"]
+    assert (light.tx, light.ty) == pytest.approx(shines)
+    run(world, 'modify_object(object="spotlight_1", facing="west", target=[4, 4])')       # a target goes first
+    assert (world.items["spotlight_1"].tx, world.items["spotlight_1"].ty) == (4, 4)
+    run(world, 'conjure_object(type="spotlight", at=[4.5, 0], facing="east")')
+    assert world.items["spotlight_2"].tx == HALF
