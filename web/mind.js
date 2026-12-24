@@ -273,6 +273,13 @@ function numbers() {
   $('gpu-value').textContent = `${field('gpu').value}%`;
 }
 
+/** The text can only be changed while the box above it is ticked. */
+function character() {
+  const text = field('personality'), on = field('personality-on').checked;
+  text.disabled = !on;
+  $('personality-length').textContent = on ? `${text.value.length.toLocaleString()} / ${text.maxLength.toLocaleString()}` : '';
+}
+
 function chosen() {
   const model = models.find(m => m.id === field('model').value);
   $('context-limit').textContent = model?.max_context ? `This model allows up to ${model.max_context.toLocaleString()}.` : '';
@@ -340,6 +347,10 @@ $('open-settings').addEventListener('click', async () => {
   field('kind').replaceChildren(...Object.entries(saved.kinds).map(([id, name]) => new Option(name, id)));
   field('temperature').value = saved.temperature;
   field('context').min = saved.min_context;
+  field('personality').maxLength = saved.max_personality ?? 2000;
+  field('personality').value = saved.personality?.text ?? '';
+  field('personality-on').checked = Boolean(saved.personality?.enabled);
+  character();
   calm();
   dialog.showModal();
   fill(saved.kind);
@@ -352,6 +363,11 @@ $('refresh').addEventListener('click', findModels);
 field('model').addEventListener('change', chosen);
 field('temperature').addEventListener('input', numbers);
 field('gpu').addEventListener('input', numbers);
+field('personality').addEventListener('input', character);
+field('personality-on').addEventListener('change', () => {
+  character();
+  if (field('personality-on').checked) field('personality').focus();
+});
 $('close-settings').addEventListener('click', () => dialog.close());
 
 form.addEventListener('submit', async event => {
@@ -361,8 +377,9 @@ form.addEventListener('submit', async event => {
   if (field('key').value) server.key = field('key').value;
   if (kind === 'openai') server.sees = field('sees').checked;
   if (!server.model) return say('Choose a model first.', true);
+  const personality = { enabled: field('personality-on').checked, text: field('personality').value };
   try {
-    const reply = await ask('/api/settings', { kind, temperature: Number(field('temperature').value), servers: { [kind]: server } });
+    const reply = await ask('/api/settings', { kind, temperature: Number(field('temperature').value), personality, servers: { [kind]: server } });
     if (reply.ok) dialog.close();
     else say(reply.message, true);
   } catch {

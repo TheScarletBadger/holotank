@@ -72,6 +72,11 @@ it can later add, change and remove parts. Click `Sculpted "..."` in the log to 
 What the model is told is at the top of `holotank/mind.py`. It includes a list of everything it can make and what each thing is
 for, built from `holotank/catalogue.py`. Nothing there gives it a personality or a task.
 
+**Personality:** to give the robot one, tick **Enabled** under Personality in the settings and describe it in your own words, in up to
+2,000 characters. The text is added, word for word, to everything the robot is asked from then on: its thoughts, plans and actions, and
+what it paints, writes and sculpts. When it is switched off the text is kept but the robot isn't told about it. What the robot
+remembers doesn't change, so reset the environment for a clean start.
+
 For LM Studio on another PC, turn on "Serve on Local Network" in its server settings.
 
 ## Commands
@@ -161,7 +166,7 @@ Programs can send the same commands to `POST /api/command` as
 - `holotank/tools.py`: the commands
 - `holotank/mind.py`: the robot's turns, memory and instructions
 - `holotank/connections.py`: LM Studio, Ollama and OpenAI-compatible servers
-- `holotank/settings.py`: connection and model settings
+- `holotank/settings.py`: connection, model and personality settings
 - `server.py`: web server
 - `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `sculpt.js`, `sign.js`, `eyes.js`, `mind.js`)
 - `tests/`: run with `python -m pytest`

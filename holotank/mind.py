@@ -95,6 +95,12 @@ SCULPTOR = BODY + """
 
 You are standing at a piece of clay with both hands on it. What becomes of it is up to you."""
 
+
+def in_character(told, personality):
+    """What the model is told, with the personality from the settings after the part about its body. All of these texts start with that."""
+    return f"{BODY}\n\nYOUR PERSONALITY\n{personality}{told[len(BODY):]}" if personality else told
+
+
 MAX_STEPS = 5             # actions in one plan. The system text and the tools below say "five" too
 CRAFT_TRIES = 3           # at a drawing or sculpture with mistakes in it
 MAX_FAILURES = 3          # tries that come to nothing before a plan is given up
@@ -831,6 +837,7 @@ class Mind:
         return max(1500, min(6000, self.settings.server["context"] // 3))
 
     async def ask(self, connection, system, message, offered, picture=None):
+        system = in_character(system, self.settings.personality)
         request = asyncio.ensure_future(connection.chat(system, message, offered, self.settings.data["temperature"], self.limit,
                                                         **({"picture": picture} if picture else {})))
         self.thinking.add(request)
@@ -847,7 +854,7 @@ class Mind:
         await self.show("reflecting" if reflecting else "planning" if planning else "thinking")
         reply = await self.ask(connection, told, message, offered)
         if reply.prompt_tokens > 200:
-            self.letters_per_token = max(1.5, min(5.0, (len(message) + fixed(offered, told)) / reply.prompt_tokens))
+            self.letters_per_token = max(1.5, min(5.0, (len(message) + fixed(offered, in_character(told, self.settings.personality))) / reply.prompt_tokens))
         if self.life != life:
             return
         if reflecting:
@@ -949,7 +956,7 @@ class Mind:
             if self.idle:
                 self.state, self.detail = "paused", ""      # getting ready is over
             await self.session.broadcast(self.status())
-            space = int((self.settings.server["context"] - self.limit) * 2.5) - len(READING) - 1000
+            space = int((self.settings.server["context"] - self.limit) * 2.5) - len(in_character(READING, self.settings.personality)) - 1000
             reply = await self.ask(connection, READING, f"YOU HAVE JUST READ\n{poem['title']} by {poem['author']}\n\n"
                                    + cut(poem["text"], max(400, space)), PONDERING)
             self.reading = False
@@ -1104,7 +1111,7 @@ class Mind:
         """Memory, senses and plan. When memory outgrows the context the oldest part goes, a good piece at a time,
         because the model reads much faster when the start of the message is the same as last turn."""
         senses = f"WHAT YOU SENSE NOW\n{self.session.world.describe()}\n\nYOUR PLAN\n{intent}"
-        room = int((self.settings.server["context"] - limit) * self.letters_per_token * 0.95) - fixed(offered) - len(senses) - 200
+        room = int((self.settings.server["context"] - limit) * self.letters_per_token * 0.95) - fixed(offered, in_character(SYSTEM, self.settings.personality)) - len(senses) - 200
         kept = [(e["id"], remember(e, max(400, room // 3))) for e in history if e["id"] >= self.oldest]
         if sum(len(m) + 1 for _, m in kept) > room:
             while kept and sum(len(m) + 1 for _, m in kept) > room * 0.7:

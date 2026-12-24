@@ -1,4 +1,4 @@
-"""Which model server to use and how to run the model. Kept in data/settings.json."""
+"""Which model server to use, how to run the model, and the robot's personality. Kept in data/settings.json."""
 import json
 import logging
 import math
@@ -13,6 +13,7 @@ KINDS = {"lmstudio": "LM Studio", "ollama": "Ollama", "openai": "Other (OpenAI-c
 DEFAULTS = {
     "kind": "lmstudio",
     "temperature": 0.8,
+    "personality": {"enabled": False, "text": ""},
     "servers": {
         "lmstudio": {"address": "http://127.0.0.1:1234", "model": "", "context": 16384, "gpu": 1.0, "key": ""},
         "ollama": {"address": "http://127.0.0.1:11434", "model": "", "context": 16384, "gpu": 1.0, "key": ""},
@@ -20,6 +21,7 @@ DEFAULTS = {
     },
 }
 MIN_CONTEXT, MAX_CONTEXT = 4096, 2_000_000
+MAX_PERSONALITY = 2000       # characters
 
 
 class SettingsError(ValueError):
@@ -68,6 +70,12 @@ class Settings:
     def server(self):
         return self.data["servers"][self.kind]
 
+    @property
+    def personality(self):
+        """What the person wrote about the robot's personality. Empty when that is switched off."""
+        saved = self.data["personality"]
+        return saved["text"].strip() if saved["enabled"] else ""
+
     def merged(self, new):
         """The settings with these changes made, after checking them."""
         data = deepcopy(self.data)
@@ -76,6 +84,11 @@ class Settings:
             raise SettingsError(f"There is no connection type called {kind!r}.")
         data["kind"] = kind
         data["temperature"] = float(number(new.get("temperature", data["temperature"]), "Temperature", 0, 2))
+        personality, changes = data["personality"], new.get("personality", {})
+        personality["enabled"] = changes.get("enabled", personality["enabled"]) is True
+        personality["text"] = str(changes.get("text", personality["text"])).replace("\r\n", "\n")
+        if len(personality["text"]) > MAX_PERSONALITY:
+            raise SettingsError(f"The personality can be at most {MAX_PERSONALITY:,} characters long. This one has {len(personality['text']):,}.")
         for name, changes in new.get("servers", {}).items():
             if name not in KINDS:
                 continue
@@ -106,4 +119,4 @@ class Settings:
         data = deepcopy(self.data)
         for server in data["servers"].values():
             server["has_key"] = bool(server.pop("key"))
-        return data | {"kinds": KINDS, "min_context": MIN_CONTEXT}
+        return data | {"kinds": KINDS, "min_context": MIN_CONTEXT, "max_personality": MAX_PERSONALITY}

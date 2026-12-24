@@ -16,9 +16,9 @@ from holotank import tools
 from holotank.connections import CONNECTIONS, ConnectionProblem
 from holotank.catalogue import SPECS
 from holotank.mind import ACTING, LOOKING, MAX_WALKS, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, STOCK, SYSTEM, TAKING_STOCK, TOLD, Journal, Mind, \
-    by_walking, current_plan, fixed, fresh_thought, listed_steps, one_sentence, options, progress, remember, tidy
+    in_character, by_walking, current_plan, fixed, fresh_thought, listed_steps, one_sentence, options, progress, remember, tidy
 from holotank.poems import POEMS
-from holotank.settings import Settings, SettingsError, clean_address
+from holotank.settings import MAX_PERSONALITY, Settings, SettingsError, clean_address
 from holotank.world import ToolError, World
 from helpers import run
 
@@ -810,6 +810,15 @@ def test_the_model_is_told_everything_it_can_make():
     assert options() in SYSTEM and options() not in READING and options() not in PAINTER
 
 
+def test_a_long_personality_still_fits_the_context(tmp_path):
+    mind = Mind(SimpleNamespace(world=World()), tmp_path)
+    mind.settings.change({"servers": {"lmstudio": {"context": 8192}}, "personality": {"enabled": True, "text": "x" * MAX_PERSONALITY}})
+    for n in range(1, 200):
+        mind.journal.new("turn", turn=n, reasoning="", actions=[{"tool": "wait", "args": {}, "result": "Waited. " * 9, "ok": True}])
+    message = mind.message(mind.journal.life(), mind.limit, ACTING, "I want to rest.")
+    assert (len(message) + fixed(ACTING, in_character(SYSTEM, mind.settings.personality))) / mind.letters_per_token + mind.limit <= 8192
+
+
 def test_long_poems_leave_room_for_other_memories(tmp_path):
     mind = Mind(SimpleNamespace(world=World()), tmp_path)
     mind.settings.change({"kind": "openai", "servers": {"openai": {"address": "pc", "model": "m", "context": 8192}}})
@@ -971,6 +980,59 @@ def test_settings_are_checked_and_kept(tmp_path):
             again.change(bad)
     settings.file.write_text("{ nope")
     assert Settings(settings.file).kind == "lmstudio"
+
+
+def test_a_personality_is_kept_but_only_counts_when_it_is_on(tmp_path):
+    settings = Settings(tmp_path / "s.json")
+    assert settings.data["personality"] == {"enabled": False, "text": ""} and settings.personality == ""
+    settings.change({"personality": {"enabled": True, "text": " You are shy.\r\nYou like blue. "}})
+    assert Settings(settings.file).personality == "You are shy.\nYou like blue."
+    settings.change({"personality": {"enabled": False}})
+    assert settings.personality == "" and Settings(settings.file).public()["personality"] == {"enabled": False, "text": " You are shy.\nYou like blue. "}
+    settings.change({"temperature": 1, "personality": {"enabled": True}})
+    assert settings.personality.startswith("You are shy.")
+    settings.change({"personality": {"text": "é" * MAX_PERSONALITY}})
+    with pytest.raises(SettingsError, match="at most 2,000 characters long. This one has 2,001"):
+        settings.change({"personality": {"text": "x" * (MAX_PERSONALITY + 1)}})
+    settings.change({"personality": {"enabled": "yes", "text": "   "}})
+    assert settings.personality == "" and len(settings.data["personality"]["text"]) == 3
+    old = {k: v for k, v in settings.data.items() if k != "personality"} | {"temperature": 0.4}         # a file from before there was one
+    settings.file.write_text(json.dumps(old))
+    assert Settings(settings.file).data["personality"] == {"enabled": False, "text": ""} and Settings(settings.file).data["temperature"] == 0.4
+
+
+@pytest.mark.parametrize("told", [SYSTEM, SEEING, STOCK, READING, LOOKING, *(c.system for c in minds.CRAFTS.values())])
+def test_every_text_can_take_a_personality(told):
+    assert in_character(told, "") == told
+    assert in_character(told, "I am {odd}.") == told.replace("every choice is yours.", "every choice is yours.\n\nYOUR PERSONALITY\nI am {odd}.")
+    assert "PERSONALITY" not in told
+
+
+def test_the_personality_reaches_every_request_from_the_next_one_on(tmp_path, monkeypatch):
+    picture = "<svg viewBox='0 0 4 3'><rect width='4' height='3'/></svg>"
+    model = FakeModel(plans(steps=["Look"] * 5), says(call("conjure_object", type="book", at=[0, 2]), call("use_object", object="book_1")),
+                      says(call("think", thought="Sad.")), says(call("conjure_object", type="canvas", at=[3, 0]), call("use_object", object="canvas_1")),
+                      says(call("paint", picture=picture, title="Grey", about="Grey.")))
+
+    async def steps(mind, client):
+        async def character(**changes):
+            assert (await (await client.post("/api/settings", json={"personality": changes})).json())["ok"]
+        await character(enabled=False, text="You are gloomy.")
+        mind.start()
+        await until(lambda: len(model.asked) == 1)
+        await character(enabled=True)
+        await until(lambda: len(model.asked) == 6)
+        await client.post("/api/mind", json={"run": False})
+        await until(lambda: mind.state == "paused")
+        await character(enabled=False)
+        mind.start()
+        await until(lambda: len(model.asked) == 7)
+    monkeypatch.setattr(model, "delay", 0.15)
+    live(tmp_path, monkeypatch, model, steps)
+    told = [r["messages"][0]["content"] for r in model.asked]
+    assert model.stocks[0]["messages"][0]["content"] == STOCK and told[0] == SYSTEM and told[-1] == SYSTEM
+    assert told[1:6] == [in_character(t, "You are gloomy.") for t in (SYSTEM, READING, SYSTEM, PAINTER, SYSTEM)]
+    assert not any("gloomy" in r["messages"][1]["content"] for r in model.asked)
 
 
 def test_settings_over_the_web(tmp_path):
