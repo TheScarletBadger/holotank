@@ -29,6 +29,9 @@ PAINT_BY_USING = "A canvas gets its picture when you use it, so picture and titl
 COVERS = ("red", "teal", "mustard", "navy", "terracotta", "green")     # books in a bookcase
 PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.js is a little shorter
 EYES = 1.15                 # height of its eyes when it stands
+VIEW = (0.577, 0.433)       # how far it sees to each side and up or down, per metre ahead. ACROSS in web/eyes.js is the same
+SNUG = 0.92                 # how much of its view something may fill
+ASLANT = 25                 # degrees to the side of something on a wall that it still sees well from
 WRITE_TIME = 3.2            # seconds to write on a sign. WRITING in web/sign.js is a little shorter
 LUMP = (0.55, 0.45)         # width and height of a lump of clay, compared to the height of the finished sculpture
 HIGHEST = 2.5               # a sculpture can grow to this when parts are added
@@ -975,21 +978,91 @@ def sight(world, target):
     return item.id, middle(item)
 
 
+def edges(world, name):
+    """The outermost points [x, y, height] of an object or painted layer. None for anything else, such as a whole wall."""
+    item, layer = world.items.get(name), world.paint.get(name)
+    if item and item.kind != "spotlight":
+        return [(*corner, z) for corner in item.corners() for z in (item.z, item.z + item.h)]
+    if not layer or (layer.whole and not layer.surface.endswith("wall")):
+        return None         # there is nowhere to see a whole floor or ceiling from
+    corners = [(layer.u + i * layer.w / 2, layer.v + j * layer.h / 2) for i in (-1, 1) for j in (-1, 1)]
+    if not layer.surface.endswith("wall"):
+        return [(u, v, 0.0 if layer.surface == "floor" else HEIGHT) for u, v in corners]
+    nx, ny = WALLS[layer.surface.split()[0]]
+    return [(nx * HALF + abs(ny) * u, ny * HALF + abs(nx) * u, v) for u, v in corners]
+
+
+def fills(spot, at, points):
+    """How much of its view these points take up when it stands at a spot and looks at `at`. More than 1 doesn't fit."""
+    dx, dy, dz = at[0] - spot[0], at[1] - spot[1], at[2] - EYES
+    away = math.hypot(dx, dy)
+    if away < 0.25:
+        return math.inf
+    far, most = math.hypot(away, dz), 0.0
+    for x, y, z in points:
+        x, y, z = x - spot[0], y - spot[1], z - EYES
+        level = (x * dx + y * dy) / away
+        ahead = (level * away + z * dz) / far
+        if ahead < 0.05:
+            return math.inf
+        most = max(most, abs(x * dy - y * dx) / away / ahead / VIEW[0], abs(z * away - level * dz) / far / ahead / VIEW[1])
+    return most
+
+
+def step_back(world, name, at):
+    """The way to where all of something fits in the robot's view, or as much as can be. Empty if it is fine where it is."""
+    points = edges(world, name)
+    now = fills(world.origin, at, points) if points else 0
+    if now <= SNUG:
+        return []
+    tall = [b for b in world.solids if b.id != name and b.z + b.h > EYES]
+
+    def in_sight(spot):
+        return not any(b.crosses(spot, at[:2]) for b in tall)
+
+    # Straight back is best. If that is out of the question, then as near to there as it can get.
+    away = math.dist(world.origin, at[:2])
+    ahead = math.radians(world.heading)
+    ux, uy = (((world.x - at[0]) / away, (world.y - at[1]) / away) if away > 0.25 else (-math.sin(ahead), -math.cos(ahead)))
+    item, layer = world.items.get(name), world.paint.get(name)
+    wall = (item.wall if item else layer.surface.endswith("wall") and layer.surface.split()[0]) or None
+    if wall:            # not from far to the side
+        nx, ny = WALLS[wall]
+        side = math.atan2(ny * ux - nx * uy, -nx * ux - ny * uy)
+        side = max(-math.radians(ASLANT), min(math.radians(ASLANT), side))
+        ux, uy = -nx * math.cos(side) + ny * math.sin(side), -ny * math.cos(side) - nx * math.sin(side)
+    line = [(at[0] + ux * d / 10, at[1] + uy * d / 10) for d in range(3 if wall else math.ceil(away * 10), 150)]
+    best = next((spot for spot in line if fills(spot, at, points) <= SNUG), line[-1])
+    if world.is_free(best) and world.is_clear(world.origin, best) and in_sight(best):
+        return [best]
+    spots = [(i * CELL, j * CELL) for i, j in world.reachable()[0]]
+    spots.sort(key=lambda spot: math.dist(spot, best))
+    spot = next((s for s in spots if fills(s, at, points) <= SNUG and in_sight(s)), None)
+    if spot is None:
+        spot = next((s for s in sorted(spots, key=lambda s: fills(s, at, points)) if in_sight(s)), None)
+        if spot is None or fills(spot, at, points) > now * 0.9:
+            return []           # hardly worth the walk
+    return world.find_path(spot)
+
+
 def look_at(world, target):
-    """Turn to something, wherever the robot stands or sits, and look at it."""
+    """Turn to something and look at it. Standing too close to see all of it, the robot steps back first. In a seat it stays there."""
     name, (x, y, z) = sight(world, target)
     seat = world.items.get(world.sitting)
-    eyes = (world.x, world.y, round(EYES + (seat_height(seat) - 0.41 if seat else 0), 3))
+    path = [] if seat else step_back(world, name, (x, y, z))
+    spot = path[-1] if path else world.pos
+    eyes = (round(spot[0], 3), round(spot[1], 3), round(EYES + (seat_height(seat) - 0.41 if seat else 0), 3))
     away = math.dist(eyes[:2], (x, y))
     heading = bearing(eyes[:2], (x, y)) if away > 0.25 else world.heading       # or it is right above or below
     view = {"name": name, "eye": [round(v, 3) for v in eyes], "heading": round(heading, 2),
-            "pitch": round(math.degrees(math.atan2(z - eyes[2], away)), 2), "far": round(math.dist(eyes, (x, y, z)), 2)}
+            "pitch": round(math.degrees(math.atan2(z - eyes[2], away)), 2), "far": round(math.dist(eyes, (x, y, z)), 2),
+            "result": f"Looked at {name}" + (f", after stepping back to {point(spot)} to see more of it." if path else ".")}
 
     def look():
         world.looking, world.gesture = view, {"kind": "look", "at": [round(v, 3) for v in (x, y, z)]}
     # In a seat only its head turns.
-    world.begin(([] if seat else [("turn", heading)]) + [("do", look), ("wait", 0.8)])
-    return lambda: f"Looked at {name}."
+    world.begin(([] if seat else walk(world, path, heading)) + [("do", look), ("wait", 0.8)])
+    return lambda: view["result"]
 
 
 def wait(world, seconds=3):

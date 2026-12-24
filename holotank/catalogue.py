@@ -46,7 +46,7 @@ SPECS = {
     "potted_plant": Spec(0.42, 0.42, 0.75, "terracotta", small=True),
     "vase": Spec(0.18, 0.18, 0.36, "sky blue", small=True),
     "picture_frame": Spec(0.8, 0.04, 0.6, "walnut", wall=True),
-    "sign": Spec(1.0, 0.04, 0.4, "cream", wall=True, writes=True),
+    "sign": Spec(2.0, 0.04, 0.8, "cream", wall=True, writes=True),
     "clock": Spec(0.4, 0.05, 0.4, "teal", wall=True),
     "canvas": Spec(0.9, 0.7, 1.5, "oak", paints=True),      # with the easel it stands on
 }
@@ -77,7 +77,7 @@ READY_MADE = {"sunburst": "a sunburst over hills", "shapes": "abstract shapes"}
 SIZE_WORDS = {"small": 0.8, "medium": 1.0, "large": 1.25}
 SCULPTURE_HEIGHTS = {"small": 0.4, "medium": 1.0, "large": 1.8}
 SMALL = 0.5          # sculptures up to this high can stand on tables
-MAX_TEXT = 50        # characters on a sign
+MAX_TEXT = 100       # characters on a sign
 HANG_HEIGHT = 1.65   # centre of things on walls
 MAX_LAMPS = 8        # the browser draws every light for real, so there is a limit
 MAX_SPOTLIGHTS = 6

@@ -684,7 +684,7 @@ def test_the_robot_is_asked_what_to_make_of_the_clay(tmp_path, monkeypatch):
 
 def test_the_robot_is_asked_what_a_sign_says(tmp_path, monkeypatch):
     model = FakeModel(plans(), says(call("conjure_object", type="sign", at="north wall")),
-                      says(call("write", text="This is far too long for a sign as small as this one is")), says(call("write", text="Gone reading")),
+                      says(call("write", text="This is far too long for a sign, because even a big one like this has room for no more than a hundred characters")), says(call("write", text="Gone reading")),
                       says(call("use_object", object="sign_1")), says(content='I will write "Back soon" on it.'), says(call("wait")))
 
     async def steps(mind, client):
@@ -695,7 +695,7 @@ def test_the_robot_is_asked_what_a_sign_says(tmp_path, monkeypatch):
     turns, sign, status = live(tmp_path, monkeypatch, model, steps)
     first, again = model.asked[2:4]
     assert offered(first) == {"write"} and first["messages"][0]["content"] == SIGNWRITER and "It is blank." in first["messages"][1]["content"]
-    assert "at most 50" in again["messages"][1]["content"] and 'says "Gone reading" now' in model.asked[5]["messages"][1]["content"]
+    assert "at most 100" in again["messages"][1]["content"] and 'says "Gone reading" now' in model.asked[5]["messages"][1]["content"]
     made, reworded = turns[0]["actions"][0], turns[1]["actions"][0]
     assert made["ok"] and made["sign"] == {"text": "Gone reading"} and made["result"].endswith("It now says: Gone reading")
     assert reworded["ok"] and sign.text == "Back soon" and status["writing"] == ""
@@ -779,6 +779,8 @@ def test_the_robot_knows_its_own_work_when_it_looks_at_it(tmp_path, monkeypatch)
                 await until(lambda: not mind.looking or not model.answers)
             page.cancel()
     live(tmp_path, monkeypatch, model, steps, sees=True)
+    looked = [e["actions"][0]["result"] for e in Journal(tmp_path / "log.jsonl").entries if e["kind"] == "turn"]
+    assert looked[0] == "Looked at sculpture_1." and looked[3].startswith("Looked at dusk_1, after stepping back to [")
     first = [r["messages"][1]["content"][0]["text"].split("\n")[0] for r in model.asked]
     assert first == ['YOU ARE LOOKING AT sculpture_1, your own sculpture "Rock"', "YOU ARE LOOKING AT the north wall", "YOU ARE LOOKING AT vase_1, sky blue vase",
                      'YOU ARE LOOKING AT dusk_1, your own drawing "Dusk" on the north wall']

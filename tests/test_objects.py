@@ -10,7 +10,7 @@ from holotank.catalogue import COLORS, SPECS
 from holotank.placement import problem
 from holotank.poems import POEMS
 from holotank.tools import TOOLS
-from holotank.world import HALF, RADIUS, ToolError, World, facing
+from holotank.world import HALF, HEIGHT, RADIUS, ToolError, World, facing
 from helpers import run
 
 
@@ -476,7 +476,7 @@ def test_a_sign_is_written_on_when_it_hangs_and_again_by_using_it(world):
     assert text == "Conjured sign_1 (teal sign, blank) on the north wall at [0.0, 5.0]."
     assert world.awaiting() == {"sign": "sign_1"} and world.gesture["kind"] == "brush"         # walked up to it by itself
     assert world.pos == pytest.approx((0, 4), abs=0.15) and world.heading == pytest.approx(0)
-    refuse(world, f'write_sign(object="sign_1", text="{"x" * 51}")', "51 characters", "at most 50")
+    refuse(world, f'write_sign(object="sign_1", text="{"x" * 101}")', "101 characters", "at most 100")
     refuse(world, 'write_sign(object="sign_1", text="  ")', "no text")
     assert world.awaiting() and not world.items["sign_1"].text         # still there, for another try
     finish, kinds = tools.start(world, "write_sign", {"object": "sign_1", "text": ' My "quiet"\ncorner '}), []
@@ -485,15 +485,24 @@ def test_a_sign_is_written_on_when_it_hangs_and_again_by_using_it(world):
         kinds.append((world.gesture or {}).get("kind"))
     assert finish() == 'Wrote on sign_1, on the north wall at [0.0, 5.0]. It now says: My "quiet" corner'
     assert kinds.count("write") > 50 and kinds[-1] is None and not world.awaiting()
-    assert "- sign_1: teal sign reading \"My 'quiet' corner\", 1.0 m wide, 0.4 m high, on the north wall" in world.describe()
+    assert "- sign_1: teal sign reading \"My 'quiet' corner\", 2.0 m wide, 0.8 m high, on the north wall" in world.describe()
     assert "sign_1 (write on)" in world.describe() and world.snapshot()["objects"][0]["text"] == 'My "quiet" corner'
     assert World.from_dict(json.loads(json.dumps(world.to_dict()))).items == world.items
     run(world, 'move(to=[0, 0])')
     assert run(world, 'use_object(object="sign_1")') == "At sign_1 with a brush." and world.awaiting() == {"sign": "sign_1"}
-    assert run(world, f'write_sign(object="sign_1", text="{"y" * 50}")').startswith("Reworded sign_1")
-    refuse(world, f'write_sign(object="sign_1", text="{"y" * 50}")', "already says that")
+    assert run(world, f'write_sign(object="sign_1", text="{"y" * 100}")').startswith("Reworded sign_1")
+    refuse(world, f'write_sign(object="sign_1", text="{"y" * 100}")', "already says that")
     run(world, 'modify_object(object="sign_1", color="red", at="east wall")')
-    assert world.items["sign_1"].text == "y" * 50 and world.items["sign_1"].wall == "east"
+    assert world.items["sign_1"].text == "y" * 100 and world.items["sign_1"].wall == "east"
+
+
+def test_signs_come_in_sizes_and_older_ones_keep_theirs(world):
+    for n, (size, w, h) in enumerate((("small", 1.6, 0.64), ("large", 2.5, 1.0), ([1, 0.4], 1.0, 0.4), ([4, 1.6], 4.0, 1.6)), 1):
+        conjure(world, type="sign", at=f"{('north', 'east', 'south', 'west')[n - 1]} wall", size=size)
+        sign = world.items[f"sign_{n}"]
+        assert (sign.w, sign.h) == (w, h) and sign.z > 0.8 and sign.z + sign.h < HEIGHT
+    saved = World.from_dict(json.loads(json.dumps(world.to_dict())))
+    assert [(s.w, s.h) for s in saved.items.values()] == [(1.6, 0.64), (2.5, 1.0), (1.0, 0.4), (4.0, 1.6)]
 
 
 def test_signs_only_hang_on_walls_and_are_asked_for_their_text(world):
@@ -539,6 +548,76 @@ def test_looking_up_down_and_from_a_seat(world):
     assert world.looking["eye"][2] == pytest.approx(1.15 + world.pose()["seat"] - 0.41, abs=0.002)
     refuse(world, 'look_at(target="banana")', 'nothing called "banana"')
     refuse(world, "look_at(target=[0, 0, 9])", "target must be")
+
+
+def fit(world, name):
+    """How much of its view something fills from where the robot is."""
+    return tools.fills(world.pos, tools.sight(world, name)[1], tools.edges(world, name))
+
+
+@pytest.mark.parametrize("size, back", [("small", 3.4), ("medium", 3.0), ("large", 2.5), ([4, 1.6], 1.1)])
+def test_it_steps_back_to_see_all_of_a_sign(world, size, back):
+    conjure(world, type="sign", at="north wall", size=size)
+    run(world, 'write_sign(object="sign_1", text="Hello")')
+    assert world.pos == pytest.approx((0, 4), abs=0.01) and fit(world, "sign_1") > 1
+    assert run(world, 'look_at(target="sign_1")') == f"Looked at sign_1, after stepping back to [0.0, {back}] to see more of it."
+    assert world.pos == pytest.approx((0, back), abs=0.05) and fit(world, "sign_1") <= tools.SNUG
+    assert world.looking["eye"][:2] == pytest.approx(world.pos, abs=0.001) and world.looking["heading"] == world.heading == 0
+    spot = world.pos
+    assert run(world, 'look_at(target="sign_1")') == "Looked at sign_1." and world.pos == spot        # once is enough
+
+
+@pytest.mark.parametrize("kind, at", [("sofa", [0, 2.6]), ("bookcase", [0, 2.9])])
+def test_it_steps_back_around_what_is_behind_it(world, kind, at):
+    conjure(world, type="sign", at="north wall")
+    conjure(world, type=kind, at=at, facing="south", size="large")
+    run(world, "move(to=[0, 4])")
+    assert "after stepping back" in run(world, 'look_at(target="sign_1")')
+    behind = world.items[f"{kind}_1"]
+    assert fit(world, "sign_1") <= tools.SNUG and not behind.contains(*world.pos, RADIUS - 0.01)
+    if kind == "bookcase":          # it could not see over that
+        assert not behind.crosses(world.pos, (0, 5))
+
+
+@pytest.mark.parametrize("wall, close", [("north", (-3.5, 4)), ("north", (3.5, 4)), ("east", (4, 3.5)), ("south", (3.5, -4)), ("west", (-4, -3.5))])
+def test_it_steps_back_to_the_front_of_something_on_a_wall(world, wall, close):
+    run(world, f'paint_surface(surface="{wall} wall", color="teal", at=[0, 1.8], size=[6, 3])')
+    run(world, f"move(to={list(close)})")
+    assert "after stepping back" in run(world, 'look_at(target="color_1")') and fit(world, "color_1") <= tools.SNUG
+    (along, ahead), before = (world.pos, close[0]) if wall in ("north", "south") else (world.pos[::-1], close[1])
+    away = 5 - ahead if wall in ("north", "east") else 5 + ahead
+    assert along * before > 0 and math.degrees(math.atan2(abs(along), away)) <= 26        # the same side, but no longer at 74 degrees
+
+
+def test_it_goes_as_far_back_as_it_can(world):
+    run(world, "move(to=[0, 4])")
+    for at, size in (([0, 2.6], [4, 0.5, 2]), ([-1.9, 3.9], [0.4, 2, 2]), ([1.9, 3.9], [0.4, 2, 2])):
+        run(world, f"test_block(at={at}, size={size})")         # shut in, close to the wall
+    run(world, 'conjure_object(type="sign", at="north wall", size=[3, 1.2])')
+    run(world, "move(to=[0, 4])")
+    before = fit(world, "sign_1")
+    assert "after stepping back" in run(world, 'look_at(target="sign_1")')
+    assert tools.SNUG < fit(world, "sign_1") < before and 2.8 < world.y < 4
+
+
+def test_it_steps_back_from_paint_and_furniture_but_not_for_the_room_or_from_a_seat(world):
+    run(world, 'paint_surface(surface="north wall", color="teal")')
+    run(world, 'paint_surface(surface="floor", color="navy", at=[0, 0], size=[2, 2])')
+    run(world, 'paint_surface(surface="ceiling", color="navy")')
+    wall, floor, ceiling = world.paint
+    run(world, "move(to=[0, 4])")
+    assert "after stepping back" in run(world, f'look_at(target="{wall}")') and world.y < -4       # it is 10 m wide
+    run(world, "move(to=[0, 0])")
+    assert "after stepping back" in run(world, f'look_at(target="{floor}")') and fit(world, floor) <= tools.SNUG
+    conjure(world, type="sofa", at=[3, 3], facing="south")
+    run(world, 'move(to="sofa_1")')
+    assert "after stepping back" in run(world, 'look_at(target="sofa_1")') and fit(world, "sofa_1") <= tools.SNUG
+    run(world, "move(to=[0, 4])")
+    for target in ("north wall", "floor", "room", "ceiling", ceiling):
+        assert "stepping" not in run(world, f'look_at(target="{target}")') and world.pos == pytest.approx((0, 4), abs=0.01)
+    run(world, 'use_object(object="sofa_1")')
+    seat = world.pos
+    assert run(world, f'look_at(target="{wall}")') == f"Looked at {wall}." and world.sitting == "sofa_1" and world.pos == seat
 
 
 @pytest.mark.parametrize("kind", SPECS)

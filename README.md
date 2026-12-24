@@ -52,15 +52,16 @@ Walls, the floor and the ceiling work the same way with `paint_mural`: the robot
 the picture, in the shape of the area it chose. A drawing with another shape is shown whole in the middle of the area. Plain colours and
 patterns go on at once with `paint_surface`.
 
-**Signs:** a sign hangs on a wall. As soon as it hangs, the robot is asked what to write on it, up to 50 characters, and gets three
+**Signs:** a sign hangs on a wall. As soon as it hangs, the robot is asked what to write on it, up to 100 characters, and gets three
 tries if that is too long. Using the sign later lets it change the text. The letters are made as large as fits. What every sign says is
 part of what the robot senses.
 
-**Looking:** with `look_at` the robot turns to something, from where it stands or sits, and sees it through its own eyes: a picture
-60 degrees wide, taken from its head. What it notices appears in the bubble and the log, together with the picture. It remembers what it
-noticed, not the picture. This is only offered to models that can look at pictures. LM Studio and Ollama say which ones can; for other
-servers there is a tick box in the settings. The browser draws the picture, so Holotank has to be open in a tab, which can be in
-the background. The latest 300 pictures are kept, until the environment is reset.
+**Looking:** with `look_at` the robot turns to something and sees it through its own eyes: a picture 60 degrees wide, taken from its
+head. If it stands too close to see all of an object or painted layer, it steps back first. In a seat it stays where it is. What it
+notices appears in the bubble and the log, together with the picture. It remembers what it noticed, not the picture. This is only
+offered to models that can look at pictures. LM Studio and Ollama say which ones can; for other servers there is a tick box in the
+settings. The browser draws the picture, so Holotank has to be open in a tab, which can be in the background. The latest 300 pictures
+are kept, until the environment is reset.
 
 **Sculpting:** the robot picks a spot and a size, walks there, and a lump of clay appears. It is then asked what to make of it: a
 title, a sentence about what it shows, and a list of parts. Each part is attached to another in plain words, such as "ear, on the

@@ -173,7 +173,7 @@ ABILITIES = {
          "repeat": {"type": "number", "description": "Only for wallpaper: repeat the picture every so many metres"}}, ("surface",)),
     "remove_paint": ("Take off one layer of paint, or strip a whole surface.",
                      {"layer": words("A painted layer's id"), "surface": words("A surface to strip", SURFACES)}, ()),
-    "look_at": ("Look at something, from where you stand or sit. You turn to it and see it through your own eyes, as a picture.",
+    "look_at": ("Look at something. You turn to it, step back if you stand too close to see all of it, and see it through your own eyes, as a picture.",
                 {"target": either('What to look at: the id of an object or painted layer, a wall or corner, "floor", "ceiling", "room", '
                                   'or a point as [x, y] or [x, y, height]')}, ("target",)),
     "wait": ("Do nothing for a while and stay as you are.", {"seconds": {"type": "number", "description": "1 to 30"}}, ()),
@@ -993,7 +993,7 @@ class Mind:
                 picture = await self.session.look(view)
             if self.life != life:
                 return False
-            self.settle(entry, action, bool(picture), f"Looked at {view['name']}.")
+            self.settle(entry, action, bool(picture), view["result"])
             if not picture:
                 action["result"] = "Error: " + ("You can't see right now. Your other senses still work." if connection.sees else
                                                 "Your eyes don't work, because the chosen model can't look at pictures. Your other senses do.")
