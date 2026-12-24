@@ -17,6 +17,13 @@ class Spec:
     wall: bool = False        # hangs on a wall
     flat: bool = False        # lies on the floor and is walked over
     light: bool = False       # can be switched on and off
+    reads: bool = False       # holds something to read
+    paints: bool = False      # can be painted on
+
+    @property
+    def use(self):
+        """What use_object does with it, if anything."""
+        return "sit" if self.seat else "switch on or off" if self.light else "read" if self.reads else "paint a picture" if self.paints else None
 
 
 SPECS = {
@@ -27,7 +34,8 @@ SPECS = {
     "table": Spec(1.4, 0.85, 0.68, "walnut", surface=True),
     "coffee_table": Spec(1.0, 0.55, 0.36, "walnut", surface=True),
     "desk": Spec(1.3, 0.65, 0.68, "walnut", surface=True),
-    "shelf": Spec(1.0, 0.34, 1.2, "walnut", surface=True),
+    "bookcase": Spec(1.0, 0.34, 1.2, "walnut", reads=True),
+    "book": Spec(0.2, 0.26, 0.05, "burgundy", front=False, small=True, reads=True),
     "floor_lamp": Spec(0.42, 0.42, 1.5, "warm white", front=False, light=True),
     "table_lamp": Spec(0.28, 0.28, 0.42, "warm white", front=False, small=True, light=True),
     "lantern": Spec(0.2, 0.2, 0.34, "amber", front=False, small=True, light=True),
@@ -37,14 +45,15 @@ SPECS = {
     "vase": Spec(0.18, 0.18, 0.36, "sky blue", front=False, small=True),
     "picture_frame": Spec(0.8, 0.04, 0.6, "walnut", wall=True),
     "clock": Spec(0.4, 0.05, 0.4, "teal", wall=True),
+    "canvas": Spec(0.9, 0.7, 1.5, "oak", paints=True),      # with the easel it stands on
 }
 BLOCK = Spec(1.0, 1.0, 1.0, "slate", front=False)  # the temporary test obstacle
 
 ALIASES = {
     "couch": "sofa", "settee": "sofa", "bench": "sofa", "plant": "potted_plant", "pot_plant": "potted_plant",
     "lamp": "floor_lamp", "standing_lamp": "floor_lamp", "desk_lamp": "table_lamp", "spot_light": "spotlight",
-    "bookshelf": "shelf", "bookcase": "shelf", "shelves": "shelf", "carpet": "rug", "picture": "picture_frame",
-    "painting": "picture_frame", "wall_clock": "clock", "dining_table": "table", "dining_chair": "chair",
+    "shelf": "bookcase", "bookshelf": "bookcase", "shelves": "bookcase", "poem": "book", "carpet": "rug", "picture": "picture_frame",
+    "painting": "picture_frame", "easel": "canvas", "wall_clock": "clock", "dining_table": "table", "dining_chair": "chair",
 }
 
 COLORS = {
@@ -56,6 +65,9 @@ COLORS = {
     "walnut": "#6d4426", "oak": "#c0905a", "gold": "#d8ab44", "sage": "#9caf88", "beige": "#d9c7a3",
     "lavender": "#b9a4dc", "burgundy": "#7a2335", "charcoal": "#3b4048",
 }
+
+# Pictures a frame gets when none is chosen. web/objects.js draws them.
+READY_MADE = {"sunburst": "a sunburst over hills", "shapes": "abstract shapes"}
 
 SIZE_WORDS = {"small": 0.8, "medium": 1.0, "large": 1.25}
 HANG_HEIGHT = 1.65   # centre of things on walls

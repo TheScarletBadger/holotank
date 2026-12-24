@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { brushAt, PAINTING, STROKES } from '/paint.js';
 
 // The robot is modelled facing +z, with its feet on y = 0. All lengths are metres.
 const HIP_X = 0.115, HIP_Y = 0.47, ANKLE_Y = 0.1, THIGH = 0.207, SHIN = 0.207;
@@ -47,6 +48,8 @@ export class Robot extends THREE.Group {
     this.arms = [1, -1].map(side => this.buildArm(side));
     this.palm = mesh(this.arms[1].hand, new THREE.SphereGeometry(0.075, 24, 16), new THREE.MeshBasicMaterial(
       { color: 0x3aa8ff, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }), 0, -0.07);
+    this.buildBook();
+    this.buildBrush();
     this.pose = null;           // {x, z, yaw} as drawn
     this.target = null;         // latest pose from the server
     this.velocity = new THREE.Vector2();
@@ -54,7 +57,7 @@ export class Robot extends THREE.Group {
     this.time = 0;
     this.nextBlink = 2;
     this.lastSwing = 1;
-    this.sit = this.raise = this.glow = 0;
+    this.sit = this.raise = this.hold = this.read = this.glow = this.brushing = 0;
     this.aim = new THREE.Vector3(0, 1, 1);  // where the raised arm points, in world space
     this.sway = this.bob = this.antennaBend = this.antennaSpeed = this.headYaw = 0;
   }
@@ -155,9 +158,58 @@ export class Robot extends THREE.Group {
     return arm;
   }
 
+  /** A book held in both hands: closed while it is carried, open while reading. */
+  buildBook() {
+    this.book = new THREE.Group();
+    this.halves = [];
+    this.book.position.set(0, 0.64, 0.33);
+    this.book.rotation.x = -0.75;
+    this.body.add(this.book);
+    this.cover = new THREE.MeshStandardMaterial({ roughness: 0.6 });
+    const paper = new THREE.MeshStandardMaterial({ color: 0xf3ead6, roughness: 0.95 }), ink = new THREE.MeshStandardMaterial({ color: 0x8a7f6c, roughness: 1 });
+    const page = (parent, side) => {
+      for (let i = 0; i < 7; i++) mesh(parent, new THREE.BoxGeometry(i % 4 === 3 ? 0.05 : 0.085, 0.0006, 0.005), ink, side * (i % 4 === 3 ? 0.052 : 0.07), 0.0105, -0.06 + i * 0.02);
+    };
+    for (const side of [1, -1]) {
+      const half = new THREE.Group();
+      half.side = side;
+      this.halves.push(half);
+      this.book.add(half);
+      mesh(half, box(0.142, 0.007, 0.2, 0.003), this.cover, side * 0.071, -0.0085);
+      mesh(half, box(0.13, 0.015, 0.186, 0.004), paper, side * 0.066, 0.0025);
+      page(half, side);
+    }
+    this.leaf = new THREE.Group();
+    this.leaf.position.y = 0.012;
+    this.book.add(this.leaf);
+    mesh(this.leaf, new THREE.BoxGeometry(0.126, 0.0012, 0.182), paper, 0.064, 0);
+    this.book.visible = false;
+  }
+
+  /** A brush for the right hand and a palette for the left. */
+  buildBrush() {
+    this.brush = new THREE.Group();
+    this.arms[1].hand.add(this.brush);
+    mesh(this.brush, cylinder(0.009, 0.006, 0.2, 16), new THREE.MeshStandardMaterial({ color: 0xc0905a, roughness: 0.5 }), 0, -0.1);
+    mesh(this.brush, cylinder(0.011, 0.01, 0.03, 16), new THREE.MeshStandardMaterial({ color: 0xc9ced6, roughness: 0.3, metalness: 0.8 }), 0, -0.212);
+    mesh(this.brush, cylinder(0.012, 0.003, 0.04, 16), M.coral, 0, -0.245);
+    this.palette = new THREE.Group();
+    this.palette.position.set(0.2, 0.645, 0.27);
+    this.palette.rotation.set(0.25, 0, -0.15);
+    this.body.add(this.palette);
+    mesh(this.palette, cylinder(0.105, 0.105, 0.012, 40), new THREE.MeshStandardMaterial({ color: 0xd6ad78, roughness: 0.6 })).scale.z = 0.8;
+    [0xd9412f, 0xf7cf3d, 0x3f9d54, 0x2f6fe0, 0xf4f1ea].forEach((color, i) => {
+      const a = 0.5 + i * 0.95;
+      mesh(this.palette, new THREE.SphereGeometry(0.018, 16, 10), new THREE.MeshStandardMaterial({ color, roughness: 0.35 }),
+        Math.cos(a) * 0.066, 0.007, Math.sin(a) * 0.052).scale.y = 0.4;
+    });
+    this.brush.visible = this.palette.visible = false;
+  }
+
   setPose(p) {
     this.target = { x: p.x, z: -p.y, yaw: Math.PI - THREE.MathUtils.degToRad(p.heading), sit: p.sit };
     this.seat = p.seat;
+    if (p.gesture?.kind === 'paint' && this.gesture?.kind !== 'paint') this.began = performance.now();
     this.gesture = p.gesture;
     const far = this.pose && Math.hypot(this.pose.x - this.target.x, this.pose.z - this.target.z) > 1;
     if (!this.pose || far) {
@@ -288,8 +340,24 @@ export class Robot extends THREE.Group {
 
   poseArms(dt) {
     const pace = Math.min(1, this.velocity.length() / 0.9);
+    const reading = this.gesture?.kind === 'read', holding = reading || this.gesture?.kind === 'carry';
     if (this.gesture) this.aim.set(this.gesture.at[0], this.gesture.at[2], -this.gesture.at[1]);
-    this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture ? dt : -dt) / 0.45, 0, 1);
+    this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture && !holding ? dt : -dt) / 0.45, 0, 1);
+    this.read = THREE.MathUtils.clamp(this.read + (reading ? dt : -dt) / 0.5, 0, 1);
+    const working = this.gesture?.kind === 'paint', easel = working || this.gesture?.kind === 'brush';
+    this.brushing = THREE.MathUtils.clamp(this.brushing + (easel ? dt : -dt) / 0.4, 0, 1);
+    this.brush.visible = this.palette.visible = this.brushing > 0.02;
+    this.brush.scale.setScalar(Math.max(0.02, smooth(this.brushing)));
+    this.palette.scale.setScalar(Math.max(0.02, smooth(this.brushing)));
+    this.hold = THREE.MathUtils.clamp(this.hold + (holding ? dt : -dt) / 0.5, 0, 1);
+    const hold = smooth(this.hold), open = smooth(this.read);
+    if (holding) this.cover.color.set(this.gesture.cover);
+    this.book.visible = hold > 0.02;
+    this.book.scale.setScalar(Math.max(0.02, hold));
+    const turning = Math.min(1, (this.time % 3.6) / 0.9);     // a page every few seconds
+    this.leaf.visible = turning < 1 && open > 0.99;
+    for (const half of this.halves) half.rotation.z = half.side * (0.2 + (1 - open) * 1.28);
+    this.leaf.rotation.z = 0.2 + smooth(turning) * (Math.PI - 0.4);
     // Conjuring lights up the antenna and the raised hand.
     this.glow = damp(this.glow, this.gesture?.kind === 'conjure' ? 0.75 + 0.25 * Math.sin(this.time * 14) : 0, 9, dt);
     this.ball.material.emissiveIntensity = this.glow * 2.2;
@@ -307,8 +375,21 @@ export class Robot extends THREE.Group {
         hand.lerp(new THREE.Vector3(s * 0.15, 0.575, 0.215), this.sit);
         bend.lerp(new THREE.Vector3(s * 0.37, 0.62, 0.03), this.sit);
       }
+      if (hold > 0) {
+        hand.lerp(new THREE.Vector3(s * (0.07 + 0.085 * open), 0.615, 0.3), hold);
+        bend.lerp(new THREE.Vector3(s * 0.4, 0.62, 0.06), hold);
+      }
+      if (s > 0 && this.brushing > 0) {  // the left holds the palette
+        hand.lerp(new THREE.Vector3(0.21, 0.61, 0.2), smooth(this.brushing));
+        bend.lerp(new THREE.Vector3(0.4, 0.62, 0.04), smooth(this.brushing));
+      }
       if (s < 0 && this.raise > 0.001) {  // the right arm does the pointing
         const way = this.worldToLocal(this.aim.clone()).sub(this.body.position).sub(shoulder);
+        if (working) {  // follow the strokes on the canvas, seen from its other side
+          const { row, across } = brushAt(Math.min(1, (performance.now() - this.began) / 1000 / PAINTING)), wide = this.gesture.wide;
+          way.x -= (across - 0.5) * wide;
+          way.y += (0.5 - (row + 0.5) / STROKES) * wide * 0.75;
+        } else if (easel) way.y -= 0.35;   // waiting for an idea
         way.normalize();
         way.z = Math.max(way.z, 0.35);
         way.x = Math.min(way.x, 0.3);
@@ -333,8 +414,8 @@ export class Robot extends THREE.Group {
     // Look into turns, and glance around when idle.
     const idle = this.velocity.length() < 0.05 && Math.abs(this.spin) < 0.05;
     const glance = Math.sin(this.time * 0.43) * Math.sin(this.time * 0.17 + 1) * 0.3;
-    this.headYaw = damp(this.headYaw, idle ? glance : THREE.MathUtils.clamp(this.spin * 0.16, -0.4, 0.4), 5, dt);
-    this.head.rotation.set(Math.sin(this.time * 1.9 - 0.6) * 0.012, this.headYaw, this.sway * 0.035);
+    this.headYaw = damp(this.headYaw, idle ? glance * (1 - this.read * 0.8) : THREE.MathUtils.clamp(this.spin * 0.16, -0.4, 0.4), 5, dt);
+    this.head.rotation.set(Math.sin(this.time * 1.9 - 0.6) * 0.012 + smooth(this.read) * 0.3, this.headYaw, this.sway * 0.035);
 
     this.nextBlink -= dt;
     if (this.nextBlink < -0.16) this.nextBlink = 1.8 + Math.random() * 3.5;

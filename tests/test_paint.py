@@ -181,3 +181,8 @@ def test_furniture_beside_painted_things(world):
     refuse(world, 'conjure_object(type="clock", at="below window_1")', "next to window_1")
     paint(world, surface="floor", art=SUN, name="mosaic")
     refuse(world, 'conjure_object(type="sofa", at="under mosaic_1")', "on the floor")
+
+
+def test_a_rectangle_without_a_width_reaches_across():
+    svg, _, _ = clean_svg('<svg viewBox="0 0 400 300"><rect y="150" height="150" fill="blue"/><rect width="9" height="8"/></svg>')
+    assert 'height="150" fill="blue" width="100%"' in svg and '<rect width="9" height="8" />' in svg

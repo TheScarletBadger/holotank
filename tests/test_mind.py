@@ -1,6 +1,7 @@
 import asyncio
 import inspect
 import json
+import re
 import sys
 from types import SimpleNamespace
 
@@ -12,7 +13,9 @@ import server
 from holotank import mind as minds
 from holotank import tools
 from holotank.connections import CONNECTIONS, ConnectionProblem
-from holotank.mind import ACTING, PLAN_TURNS, PLANNING, Journal, Mind, current_plan, fixed, remember, tidy
+from holotank.catalogue import SPECS
+from holotank.mind import ACTING, PAINTER, PLANNING, READING, SYSTEM, Journal, Mind, current_plan, fixed, listed_steps, options, remember, tidy
+from holotank.poems import POEMS
 from holotank.settings import Settings, SettingsError, clean_address
 from holotank.world import ToolError, World
 from helpers import run
@@ -27,8 +30,8 @@ def says(*calls, content="", reasoning="Let me see.", finish="tool_calls"):
                          "finish_reason": finish}], "usage": {"prompt_tokens": 1500, "completion_tokens": 90}}
 
 
-def plans(text="I want to make this place cosy.", assessment="It is bare."):
-    return says(call("make_plan", assessment=assessment, plan=text))
+def plans(text="I want to make this place cosy.", assessment="It is bare.", steps=("Look", "Make a sofa", "Sit", "Walk", "Rest")):
+    return says(call("make_plan", assessment=assessment, objective=text, actions=steps))
 
 
 def offered(request):
@@ -70,7 +73,7 @@ async def quick_run(self, name, args):
             finish = tools.start(self.world, name, args)
             while self.world.moving:
                 self.world.step(1 / 10)
-            return {"ok": True, "message": finish()}
+            return {"ok": True, "message": finish()} | (self.world.awaiting() if name == "use_object" else {})
         except ToolError as error:
             return {"ok": False, "message": f"Error: {error}"}
 
@@ -80,6 +83,7 @@ def live(tmp_path, monkeypatch, model, steps, fast=True, **options):
     if fast:
         monkeypatch.setattr(server.Session, "run", quick_run)
         monkeypatch.setattr(minds, "RETRY", (0.05, 0.05, 0.05))
+        monkeypatch.setattr(minds, "LINGER", 0.05)
         monkeypatch.setattr(Mind, "rest", lambda self, s: asyncio.sleep(min(max(s, 0), 0.02)))
 
     async def go():
@@ -132,32 +136,75 @@ def test_plans_are_made_carried_out_and_finished(tmp_path, monkeypatch):
     said = [r["messages"][1]["content"] for r in model.asked]
     assert model.asked[0]["messages"][0]["role"] == "system" and "every choice is yours" in model.asked[0]["messages"][0]["content"]
     assert "Nothing yet." in said[0] and said[0].endswith("YOUR PLAN\nNone. Take stock and make one.")
-    assert said[1].endswith(f"YOUR PLAN\n{cosy}") and f"You took stock: It is bare.\nYour plan: {cosy}" in said[1]
+    assert f"YOUR PLAN\n{cosy}\n1. Look (next)" in said[1] and f"You took stock: It is bare.\nYour plan: {cosy}\n1. Look\n2." in said[1]
     assert "Turn 1. You did: conjure_object, type: \"sofa\", at: [0, 2]\nResult: Conjured sofa_1" in said[2]
-    assert said[3].endswith("(2 turns so far. If it is done well enough, call finish_plan.)")
-    assert "You finished the plan: It feels like home." in said[4] and said[4].endswith("None. Take stock and make one.")
+    assert said[3].endswith("3. Sit (done)\n4. Walk (next)\n5. Rest")
+    assert "You ended the plan: It feels like home." in said[4] and said[4].endswith("None. You ended the last one. Take stock and make the next one.")
     order = [said[2].index(w) for w in ("WHAT YOU REMEMBER", "WHAT YOU SENSE NOW", "YOUR PLAN\n")]
     assert order == sorted(order)
 
 
-def test_a_long_plan_is_looked_at_again(tmp_path, monkeypatch):
-    model = FakeModel(plans(), *(says(call("move", face=d)) for d in ["east", "west"] * (PLAN_TURNS // 2)), plans("I want to keep turning."),
-                      says(call("move", face="south")))
+def test_a_plan_is_over_once_its_actions_are_done(tmp_path, monkeypatch):
+    turns = lambda *ways: says(*(call("move", face=d) for d in ways))
+    model = FakeModel(plans("I want to look around.", steps=["Look east", "Look west"]), turns("east", "west", "south"),
+                      plans("I want to spin.", steps=[f"{n}. Turn" for n in range(1, 9)]), turns("east", "west"), turns("east"),
+                      turns("north", "south", "west", "east"), plans("I want to rest.", steps=["Sit"]))
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            mind.start()
+            await until(lambda: len(model.asked) == 8)
+            seen = []
+            while not seen or (seen[-1].get("plan") or {}).get("text") != "I want to rest.":
+                seen.append(await ws.receive_json(timeout=3))
+        return [m["plan"] and (m["plan"]["text"], m["plan"]["done"]) for m in seen if m["type"] == "mind"], list(mind.journal.entries)
+    seen, entries = live(tmp_path, monkeypatch, model, steps)
+    assert [len(e["actions"]) if e["kind"] == "turn" else e["steps"] for e in entries] == [
+        ["Look east", "Look west"], 2, ["Turn"] * 5, 2, 1, 2, ["Sit"]]      # never more than was listed, never more than five
+    said = [r["messages"][1]["content"] for r in model.asked]
+    assert said[1].endswith("YOUR PLAN\nI want to look around.\n1. Look east (next)\n2. Look west")
+    assert "Your plan: I want to look around.\n1. Look east\n2. Look west\nTurn 1." in said[2]
+    assert said[2].endswith("YOUR PLAN\nNone. You have done every action of the last one. Take stock and make the next one.")
+    assert said[4].endswith("1. Turn (done)\n2. Turn (done)\n3. Turn (next)\n4. Turn\n5. Turn")
+    assert [offered(r) == {"make_plan"} for r in model.asked] == [True, False, True, False, False, False, True, False]
+    assert [seen.index(("I want to spin.", n)) for n in range(5)] == sorted(seen.index(("I want to spin.", n)) for n in range(5))
+    assert ("I want to spin.", 5) not in seen and None in seen
+    # The plan is still there after a restart.
+    assert current_plan(Journal(tmp_path / "log.jsonl").life())[0]["plan"] == "I want to rest."
+
+
+def test_three_failed_tries_end_a_plan(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("use_object", object="lamp_9"), call("move", face="east")), says(call("move", face="west")),
+                      says(content="move(face=east)"), says(call("use_object", object="lamp_9")), plans("I want to rest."))
 
     async def steps(mind, client):
         mind.start()
-        await until(lambda: len(model.asked) == PLAN_TURNS + 4)
-        plan, worked = current_plan(mind.journal.life())
-        assert plan["plan"] == "I want to keep turning." and worked == 1
-    live(tmp_path, monkeypatch, model, steps)
-    look_again = model.asked[PLAN_TURNS + 1]
-    assert offered(look_again) == {"make_plan"} and f"worked on it for {PLAN_TURNS} turns. Take stock now" in look_again["messages"][1]["content"]
-    # The plan is still there after a restart.
-    assert current_plan(Journal(tmp_path / "log.jsonl").life())[0]["plan"] == "I want to keep turning."
+        await until(lambda: len(model.asked) == 7)
+        return list(mind.journal.entries)
+    entries = live(tmp_path, monkeypatch, model, steps)
+    assert [e["kind"] for e in entries] == ["plan", "turn", "turn", "turn", "turn", "note", "plan"]
+    assert "3 tries failed" in entries[5]["text"]
+    said = [r["messages"][1]["content"] for r in model.asked]
+    assert said[4].endswith("5. Rest\n2 of your tries failed. After 3 the plan is over.") and "1. Look (done)" in said[4]
+    assert said[5].endswith("None. You gave up the last one after 3 failed tries. Take stock and make the next one.")
+
+
+def test_reading_by_hand_does_not_use_up_a_plan():
+    turn = lambda **more: {"kind": "turn", "turn": 1, "actions": [{"tool": "use_object", "ok": True}], **more}
+    plan = {"kind": "plan", "plan": "I want to read.", "steps": ["Read", "Rest"]}
+    assert current_plan([plan, turn(by_hand=True), turn()]) == (plan, 1) and current_plan([plan, turn(), turn()]) == (None, 0)
+    old = {"kind": "plan", "plan": "I want to read."}       # from before plans had a list
+    assert current_plan([old] + [turn()] * 4) == (old, 4) and current_plan([old] + [turn()] * 5) == (None, 0)
+
+
+def test_lists_of_actions_are_understood():
+    assert listed_steps("1. Sit down 2. Read") == listed_steps(["- Sit down", " 2) Read "]) == listed_steps('["Sit down", "Read"]') == ["Sit down", "Read"]
+    assert listed_steps([{"tool": "move", "to": "north wall"}, ""]) == ["move north wall"]
+    assert listed_steps(None) == listed_steps("") == [] and len(listed_steps("abcdefgh".replace("", "\n"))) == 5
 
 
 def test_a_plan_in_plain_words_counts_and_no_plan_is_trouble(tmp_path, monkeypatch):
-    model = FakeModel(says(content="The room is bare. I want to paint it blue. Then rest."), says(call("make_plan", plan="I want more.")),
+    model = FakeModel(says(content="The room is bare. I want to paint it blue. Then rest."), says(call("make_plan", objective="I want more.")),
                       says(call("finish_plan", outcome="Enough.")), *(says(content="Hello!") for _ in range(4)))
 
     async def steps(mind, client):
@@ -165,26 +212,27 @@ def test_a_plan_in_plain_words_counts_and_no_plan_is_trouble(tmp_path, monkeypat
         await until(lambda: mind.state == "paused" and len(model.asked) == 7)
         return list(mind.journal.entries)
     entries = live(tmp_path, monkeypatch, model, steps)
-    assert entries[0]["plan"] == "I want to paint it blue."
+    assert entries[0]["plan"] == "I want to paint it blue." and entries[0]["steps"] == []
     assert "already have a plan" in entries[1]["actions"][0]["result"]
     assert [e["kind"] for e in entries[3:]] == ["note"] * 4 and "without making a plan" in entries[3]["text"]
 
 
 def test_a_failed_step_stops_the_ones_after_it(tmp_path, monkeypatch):
     model = FakeModel(plans(), says(call("remove_object", object="lamp_9"), call("conjure_object", type="rug", at=[0, 0])),
-                      says(call("reset")), says(call("fly")),
+                      says(call("reset")), says(call("fly")), plans(),
                       says({"function": {"name": "move", "arguments": "{to: oops"}}), says(content="Just looking."),
                       says(finish="length", reasoning="Hmm " * 50))
 
     async def steps(mind, client):
         mind.start()
-        await until(lambda: len(model.asked) == 8)
-        return list(mind.journal.entries)[1:], model.asked[-1]["messages"][1]["content"], list(mind.session.world.items)
+        await until(lambda: len(model.asked) == 9)
+        return [e for e in mind.journal.entries if e["kind"] == "turn"], model.asked[-1]["messages"][1]["content"], list(mind.session.world.items)
 
     entries, message, items = live(tmp_path, monkeypatch, model, steps)
     assert len(entries[0]["actions"]) == 1 and "nothing called" in entries[0]["actions"][0]["result"] and items == []
     assert 'no tool called "reset"' in entries[1]["actions"][0]["result"] and 'no tool called "fly"' in message
     assert "arguments could not be read" in message and "Turn 5. You called no tool" in message
+    assert "Just looking." not in message
     assert entries[4]["said"] == "Just looking." and "ran out of room" in entries[5]["said"]
 
 
@@ -203,21 +251,203 @@ def test_pause_stops_the_model_at_once_and_start_resumes(tmp_path, monkeypatch):
     live(tmp_path, monkeypatch, model, steps)
 
 
-def test_reset_makes_a_fresh_start(tmp_path, monkeypatch):
-    model = FakeModel(plans(), says(call("conjure_object", type="rug", at=[0, 0])))
+def test_reset_puts_everything_back_to_zero(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("conjure_object", type="bookcase", at=[0, 0])), says(call("use_object", object="bookcase_1")),
+                      says(call("think", thought="How odd.")))
 
     async def steps(mind, client):
         mind.start()
-        await until(lambda: len(model.asked) == 3)
-        reply = await (await client.post("/api/command", json={"text": "reset()"})).json()
-        assert reply["ok"]
+        await until(lambda: len(model.asked) == 5)
+        assert mind.session.world.read and mind.journal.file.exists() and mind.bubble["text"] == "How odd."
+        async with client.ws_connect("/ws") as ws:
+            assert len([await ws.receive_json(timeout=3) for _ in range(3)][1]["entries"]) == 3
+            assert (await (await client.post("/api/command", json={"text": "reset()"})).json())["ok"]
+            seen = [await ws.receive_json(timeout=3)]
+            while seen[-1].get("state") != "planning":
+                seen.append(await ws.receive_json(timeout=3))
+        assert {"type": "log", "whole": True, "entries": []} in seen
+        assert seen[-1]["plan"] is None and seen[-1]["bubble"] is None
         await until(lambda: "OBJECTS none" in model.asked[-1]["messages"][1]["content"])
         await asyncio.sleep(0.1)
-        assert "Nothing yet." in model.asked[-1]["messages"][1]["content"]
-        assert offered(model.asked[-1]) == {"make_plan"}
-        assert [e["kind"] for e in mind.journal.entries] == ["plan", "turn", "reset"]
+        said = model.asked[-1]["messages"][1]["content"]
+        assert "Nothing yet." in said and "READ SO FAR" not in said and "LAST ACTION none." in said
+        assert offered(model.asked[-1]) == {"make_plan"} and not mind.journal.entries and not mind.journal.file.exists()
+        world = mind.session.world
+        assert (world.items, world.read, world.counts, world.pos) == ({}, [], {}, (0, 0))
     live(tmp_path, monkeypatch, model, steps)
-    assert not Journal(tmp_path / "log.jsonl").life()
+    assert not Journal(tmp_path / "log.jsonl").entries
+
+
+def test_nothing_from_before_a_reset_comes_back(tmp_path, monkeypatch):
+    """The reset arrives while the robot is walking, then while it is thinking about a poem."""
+    model = FakeModel(plans(), says(call("move", to=[0.7, 0]), call("move", to=[0, 0])), plans("I want to read."),
+                      says(call("conjure_object", type="book", at=[0, 0.8]), call("use_object", object="book_1")))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: mind.session.world.moving, 10)
+        await client.post("/api/command", json={"text": "reset()"})
+        assert not mind.journal.entries and mind.session.world.pos == (0, 0)
+        await until(lambda: mind.reading and len(model.asked) == 5, 15)
+        assert mind.session.world.gesture["kind"] == "read"
+        await client.post("/api/command", json={"text": "reset()"})
+        await asyncio.sleep(0.2)
+        assert not mind.journal.entries and not mind.reading and mind.session.world.gesture is None and mind.bubble is None
+    live(tmp_path, monkeypatch, model, steps, fast=False)
+    assert not (tmp_path / "log.jsonl").exists()
+
+
+# ---- reading ---------------------------------------------------------------------------
+
+
+def test_what_is_read_is_thought_about_and_remembered(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("conjure_object", type="bookcase", at="north wall"), call("use_object", object="bookcase_1")),
+                      says(call("think", thought="It makes the room feel  larger."), reasoning="A poem."),
+                      says(call("move", face="south")))
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            mind.start()
+            await until(lambda: len(model.asked) == 5)
+            seen = []
+            while not seen or not seen[-1].get("entries") or seen[-1]["entries"][0].get("turn") != 2:
+                seen.append(await ws.receive_json(timeout=3))
+        return seen, list(mind.journal.entries), mind.session.world
+    seen, entries, world = live(tmp_path, monkeypatch, model, steps)
+    action = entries[1]["actions"][1]
+    poem = action["poem"]
+    assert action["result"] == f"Read {poem['title']} by {poem['author']}." and action["thought"] == "It makes the room feel larger."
+    asked = model.asked[2]
+    system, message = (m["content"] for m in asked["messages"])
+    assert offered(asked) == {"think"} and system.endswith("or what you make of it.") and "You live in plans" not in system
+    assert message == f"YOU HAVE JUST READ\n{poem['title']} by {poem['author']}\n\n{poem['text']}"
+    memory = model.asked[3]["messages"][1]["content"]
+    assert f"{action['result']}\nThe text:\n{poem['text']}\nYou thought: It makes the room feel larger." in memory
+    assert f"READ SO FAR {poem['title']} by {poem['author']}." in memory
+    minds_seen = [m for m in seen if m["type"] == "mind"]
+    assert any(m["reading"] for m in minds_seen) and not minds_seen[-1]["reading"]
+    bubbles = [m["bubble"]["text"] for m in minds_seen if m["bubble"]]
+    assert bubbles[0] == "I want to make this place cosy." and bubbles[-1] == "It makes the room feel larger."
+    assert world.gesture is None and world.reading is None
+    # It is all still there after a restart.
+    assert poem["text"] in remember(Journal(tmp_path / "log.jsonl").life()[1])
+
+
+def test_reading_by_hand_reaches_the_robot_too(tmp_path, monkeypatch):
+    model = FakeModel(says(content="Quiet words.", reasoning=""), {"status": 500, "error": {"message": "out of memory"}})
+
+    async def steps(mind, client):
+        async def send(text):
+            return await (await client.post("/api/command", json={"text": text})).json()
+        await send('conjure_object(type="book", at=[0, 2])')
+        shown = []
+        monkeypatch.setattr(mind.session, "broadcast", lambda m: shown.append(m) or asyncio.sleep(0))
+        for n in (1, 2):
+            reply = await send('use_object(object="book_1")')
+            assert reply["message"].startswith("Read ") and "poem" not in reply
+            await until(lambda: len(model.asked) == n and not mind.background and mind.state == "paused")
+        assert mind.session.world.gesture is None
+        assert {(m["state"], m["detail"]) for m in shown if m.get("reading")} == {("paused", "")}
+        return [e for e in mind.journal.entries]
+    first, second, note = live(tmp_path, monkeypatch, model, steps)
+    assert first["turn"] == 1 and first["actions"][0]["thought"] == "Quiet words."
+    assert second["turn"] == 2 and "thought" not in second["actions"][0] and "out of memory" in note["text"]
+
+
+# ---- painting ---------------------------------------------------------------------------
+
+SVG = "<svg viewBox='0 0 4 3'><rect width='4' height='3' fill='teal'/></svg>"
+
+
+def test_the_robot_is_asked_for_a_picture_at_the_canvas(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("conjure_object", type="canvas", at=[0, 2]), call("use_object", object="canvas_1"), call("move", face="east")),
+                      says(call("paint", picture="<svg viewBox='0 0 4 3'><rect></svg>", title="Oops", about="A slip.")),
+                      says(content="I am not sure."),
+                      says(call("paint", picture=SVG, title="Deep water", about="Calm teal water."), reasoning="Something calm."),
+                      says(call("use_object", object="canvas_1")), says(content=f"Here it is: {SVG.replace('teal', 'red')} Done."))
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            mind.start()
+            await until(lambda: len(model.asked) == 8)
+            seen = [await ws.receive_json(timeout=3)]
+            while seen[-1].get("painting") is None or len([m for m in seen if m.get("painting") == "painting"]) < 3 or seen[-1]["painting"]:
+                seen.append(await ws.receive_json(timeout=3))
+        return [m["painting"] for m in seen if m["type"] == "mind"], list(mind.journal.entries), mind.session.world
+    seen, entries, world = live(tmp_path, monkeypatch, model, steps)
+    assert [offered(r) == {"paint"} for r in model.asked] == [False, False, True, True, True, False, True, False]
+    first, second, third = (model.asked[i]["messages"] for i in (2, 3, 4))
+    assert first[0]["content"].endswith("What to paint on it is up to you.") and "WHAT YOU CAN MAKE" not in first[0]["content"]
+    assert first[1]["content"].endswith("YOU ARE AT canvas_1, brush in hand. It is blank.")
+    assert "Conjured canvas_1" in first[1]["content"] and "stopped halfway" not in first[1]["content"] and "2. Make a sofa (next)" in first[1]["content"]
+    assert "Your last try could not be painted. The SVG has a mistake" in second[1]["content"]
+    assert third[1]["content"].endswith("There was no picture in your answer.")
+    actions = entries[1]["actions"]
+    assert [a["result"] for a in actions[1:]] == ['Painted "Deep water" on canvas_1.', "Turned at [0.0, 1.3], facing east."]
+    assert actions[1]["painting"]["title"] == "Deep water" and "teal" not in actions[1]["painting"]["title"] and actions[1]["reasoning"] == "Something calm."
+    memory = model.asked[5]["messages"][1]["content"]
+    assert 'Result: Painted "Deep water" on canvas_1.\nIt shows: Calm teal water' in memory and "<svg" not in memory and "<rect" not in memory
+    assert 'showing your painting "Deep water" (Calm teal water)' in memory
+    assert "has your picture 'Deep water' on it, which you will paint over." in model.asked[6]["messages"][1]["content"]
+    assert "red" in world.items["canvas_1"].picture and world.items["canvas_1"].title is None      # written instead of called, but painted
+    assert {"composing", "painting", ""} <= set(seen) and world.gesture is None and not world.painting
+
+
+def test_a_picture_that_never_works_is_a_failed_try(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("conjure_object", type="canvas", at=[0, 2]), call("use_object", object="canvas_1"), call("wait", seconds=1)),
+                      *(says(call("paint", picture="a boat", title="Boat", about="A boat.")) for _ in range(3)))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 6)
+        assert mind.session.world.gesture is None and not mind.painting
+        return list(mind.journal.entries), current_plan(mind.journal.life())
+    entries, (_, done) = live(tmp_path, monkeypatch, model, steps)
+    assert len(entries[1]["actions"]) == 2 and done == 1
+    assert "canvas_1 is unchanged, because none of your 3 tries could be painted. The drawing must be an SVG" in entries[1]["actions"][1]["result"]
+
+
+def test_pausing_at_the_canvas_and_painting_by_hand(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("conjure_object", type="canvas", at=[0, 2]), call("use_object", object="canvas_1")))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 3 and mind.painting == "composing")
+        await mind.pause()
+        await until(lambda: mind.state == "paused" and mind.idle)
+        assert not mind.painting and mind.session.world.gesture is None and mind.session.world.items["canvas_1"].picture is None
+        assert current_plan(mind.journal.life())[1] == 1        # the painting doesn't count, and it can try again
+        model.answers = [says(call("paint", picture=SVG, title="By hand", about="Teal.")), {"status": 500, "error": {"message": "out of memory"}}]
+        for n in (4, 5):
+            reply = await (await client.post("/api/command", json={"text": 'use_object(object="canvas_1")'})).json()
+            assert reply["message"] == "At canvas_1 with a brush." and "canvas" not in reply
+            await until(lambda: len(model.asked) == n and not mind.background and mind.state == "paused")
+        assert mind.session.world.gesture is None
+        return list(mind.journal.entries)
+    entries = live(tmp_path, monkeypatch, model, steps)
+    by_hand, second, note = entries[-3:]
+    assert by_hand["by_hand"] and by_hand["actions"][0]["result"] == 'Painted "By hand" on canvas_1.' and by_hand["actions"][0]["painting"]["about"] == "Teal"
+    assert "painting" not in second["actions"][0] and "out of memory" in note["text"]
+
+
+def test_the_model_is_told_everything_it_can_make():
+    for kind, spec in SPECS.items():
+        line = next(line for line in options().splitlines()[1:] if re.search(rf"\b{kind}\b", line))
+        assert bool(spec.use) != line.startswith(("Put small", "Show a", "Only to"))
+        assert options().count(f" {kind}") == 1 + sum(f" {kind}" in f" {k}" and k != kind for k in SPECS)
+    assert options() in SYSTEM and options() not in READING and options() not in PAINTER
+
+
+def test_long_poems_leave_room_for_other_memories(tmp_path):
+    mind = Mind(SimpleNamespace(world=World()), tmp_path)
+    mind.settings.change({"kind": "openai", "servers": {"openai": {"address": "pc", "model": "m", "context": 8192}}})
+    longest = max(POEMS.values(), key=lambda p: len(p["text"]))
+    mind.journal.new("plan", plan="I want to read.", assessment="Quiet.", reasoning="")
+    for n in (1, 2):
+        mind.journal.new("turn", turn=n, reasoning="", actions=[{"tool": "use_object", "args": {"object": "book_1"}, "ok": True,
+                         "result": "Read it.", "poem": longest, "thought": f"Thought {n}."}])
+    message = mind.message(mind.journal.life(), mind.limit, ACTING, "I want to read.")
+    assert "Your plan: I want to read." in message and "Thought 1." in message and message.count("(The rest has faded.)") == 2
 
 
 def test_trouble_is_retried_then_the_robot_pauses(tmp_path, monkeypatch):

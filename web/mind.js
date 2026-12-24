@@ -18,12 +18,12 @@ function make(tag, className, text) {
 
 // ---- thought bubble ----
 
-const PLAN_SHOWN = 10000;  // milliseconds
+const SHOWN_FOR = 10000;  // milliseconds
 
-/** The bubble beside the robot's head: moving dots while it takes stock, then its plan for a while. */
+/** The bubble beside the robot's head: moving dots while it takes stock, reads or thinks of a picture, then its plan or thought for a while. */
 export class Bubble {
   constructor(robot, view) {
-    Object.assign(this, { robot, view, plan: undefined, until: 0, planning: false });
+    Object.assign(this, { robot, view, latest: undefined, until: 0, busy: false });
     this.element = make('div', 'bubble');
     this.element.hidden = true;
     this.label = make('span', 'thought');
@@ -34,21 +34,21 @@ export class Bubble {
     this.head = new THREE.Vector3();
   }
 
-  show({ state, plan }) {
-    this.planning = state === 'planning';
-    const id = plan?.id ?? null;
-    if (id === this.plan) return;
-    // A plan that was already there when the page opened is not news.
-    if (id !== null && this.plan !== undefined) {
-      this.label.textContent = plan.text;
-      this.until = performance.now() + PLAN_SHOWN;
+  show({ state, reading, painting, bubble }) {
+    this.busy = state === 'planning' || reading || painting === 'composing';
+    const id = bubble?.id ?? null;
+    if (id === this.latest) return;
+    // Something that was already there when the page opened is not news.
+    if (id !== null && this.latest !== undefined) {
+      this.label.textContent = bubble.text;
+      this.until = performance.now() + SHOWN_FOR;
     } else this.until = 0;
-    this.plan = id;
+    this.latest = id;
   }
 
   update(camera) {
     const readable = performance.now() < this.until;
-    const dots = this.planning && !readable;
+    const dots = this.busy && !readable;
     this.element.hidden = !(readable || dots);
     if (this.element.hidden) return;
     this.label.hidden = !readable;
@@ -71,7 +71,7 @@ export class Bubble {
 
 // ---- log ----
 
-const shown = new Map();
+const shown = new Map();    // id: {entry, element}, oldest first
 
 function time(entry) {
   return new Date(entry.time * 1000).toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
@@ -82,35 +82,73 @@ function call(action) {
   return `${action.tool}(${options})`;
 }
 
+/** The actions of a plan. */
+function listSteps(steps) {
+  const box = make('ol', 'steps');
+  box.append(...steps.map(step => make('li', '', step)));
+  return box;
+}
+
+function tick(box, done) {
+  [...box?.children ?? []].forEach((step, i) => step.classList.toggle('done', i < done));
+}
+
+/** Tick off what has been done in every plan, from the turns that follow it. */
+function tickAll() {
+  let box = null, done = 0;
+  for (const { entry, element } of shown.values()) {
+    if (entry.kind === 'plan') {
+      tick(box, done);
+      box = element.querySelector('.steps');
+      done = 0;
+    } else if (entry.kind === 'turn' && !entry.by_hand) done += entry.actions.filter(a => a.ok && a.tool !== 'finish_plan').length;
+  }
+  tick(box, done);
+}
+
 /** Text that opens to show more, or plain text when there is nothing more to show. */
 function opening(className, text, more, hint) {
   const parts = more.filter(([, body]) => body);
   if (!parts.length) return make('p', className, text);
   const box = make('details'), title = make('summary', className, text), inside = make('div', 'reasoning');
   title.title = hint;
-  for (const [name, body] of parts) inside.append(make('h3', '', name), make('p', '', body));
+  for (const [name, body] of parts) inside.append(make('h3', '', name), body instanceof Node ? body : make('p', '', body));
   box.append(title, inside);
   return box;
 }
 
+/** One of the robot's paintings. As an image, SVG can't run or load anything. */
+function painted({ picture, title, about }) {
+  const box = make('figure'), image = make('img');
+  image.src = `data:image/svg+xml,${encodeURIComponent(picture)}`;
+  image.alt = about || title || '';
+  box.append(image);
+  if (about) box.append(make('figcaption', '', about));
+  return box;
+}
+
 function draw(entry) {
-  if (entry.kind === 'reset') return make('p', 'marker', `Room reset, ${time(entry)}`);
   if (entry.kind === 'note') return make('p', 'note', entry.text);
   if (entry.kind === 'plan') {
     const box = make('article', 'plan');
-    box.append(make('span', 'when', time(entry)),
+    box.append(make('span', 'when', `Plan, ${time(entry)}`),
       opening('thought', entry.plan, [['Taking stock', entry.assessment], ['Reasoning', entry.reasoning]], 'Show how it got there'));
+    if (entry.steps?.length) box.append(listSteps(entry.steps));
     return box;
   }
   const box = make('article', 'turn');
   const actions = entry.actions.length ? entry.actions : [{ result: entry.said || entry.thought || 'Did nothing', ok: true }];
   actions.forEach((action, i) => {
-    if (action.thought) box.append(make('p', 'thought', action.thought));       // from before the robot made plans
+    const { poem, thought, painting } = action;
+    if (thought && !poem) box.append(make('p', 'thought', thought));       // from before the robot made plans
     const finished = action.tool === 'finish_plan' && action.ok;
     const kind = finished ? 'finished' : action.ok === false ? 'failed' : action.ok ? 'done' : 'busy';
-    const text = finished ? `Plan finished. ${action.result}` : action.result ?? action.tool.replaceAll('_', ' ');
-    const line = opening(`action ${kind}`, text, i ? [] : [['Reasoning', entry.reasoning]], action.tool ? call(action) : '');
-    box.append(line);
+    const text = finished ? `Plan ended. ${action.result}` : action.result ?? action.tool.replaceAll('_', ' ');
+    const more = i ? [] : [['Reasoning', entry.reasoning]];
+    if (painting) more.unshift([painting.title ?? 'Painting', painted(painting)], ['Reasoning while painting', action.reasoning]);
+    if (poem) more.unshift([`${poem.title}, by ${poem.author}`, poem.text]);
+    box.append(opening(`action ${kind}`, text, more, action.tool ? call(action) : ''));
+    if (thought && poem) box.append(opening('thought on-text', thought, [['Reasoning', action.reasoning]], 'Show how it got there'));
   });
   return box;
 }
@@ -139,13 +177,15 @@ export function showLog({ entries, whole }) {
     list.replaceChildren();
   }
   for (const entry of entries) {
-    const element = draw(entry), old = shown.get(entry.id);
+    const element = draw(entry), old = shown.get(entry.id)?.element;
     if (old) {
-      if (old.querySelector('details')?.open) element.querySelector('details').open = true;
+      const fresh = element.querySelectorAll('details');
+      old.querySelectorAll('details').forEach((details, i) => { if (details.open && fresh[i]) fresh[i].open = true; });
       old.replaceWith(element);
     } else list.append(element);
-    shown.set(entry.id, element);
+    shown.set(entry.id, { entry, element });
   }
+  tickAll();
   while (list.children.length > 600) list.firstChild.remove();
   $('quiet').hidden = shown.size > 0;
   if (following || whole) toEnd();
@@ -158,14 +198,20 @@ let running = false;
 
 export function showMind(mind) {
   running = mind.running;
-  const winding = !running && mind.state !== 'paused' && mind.state !== 'loading';
+  const winding = !running && !mind.reading && !mind.painting && mind.state !== 'paused' && mind.state !== 'loading';
   $('run').textContent = running ? 'Pause' : 'Start';
   $('run').classList.toggle('quiet-button', running);
-  $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || STATES[mind.state];
+  $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || (mind.reading ? 'Reading' : mind.painting ? 'Painting' : STATES[mind.state]);
   $('state').dataset.state = mind.state;
   $('model-name').textContent = mind.model || 'No model chosen';
   $('plan').hidden = !mind.plan;
   $('plan-text').textContent = mind.plan?.text ?? '';
+  $('plan').querySelector('.steps')?.remove();
+  if (mind.plan?.steps?.length) {
+    const box = listSteps(mind.plan.steps);
+    tick(box, mind.plan.done);
+    $('plan').append(box);
+  }
 }
 
 $('run').addEventListener('click', () => ask('/api/mind', { run: !running }).catch(() => {}));
@@ -282,17 +328,17 @@ form.addEventListener('submit', async event => {
   }
 });
 
-// Emptying the room takes a second click, because it can't be undone.
+// Resetting takes a second click, because it can't be undone.
 let sure = false;
 function calm() {
   sure = false;
-  $('reset').textContent = 'Reset room';
-  $('reset-hint').textContent = 'Removes every object and all paint, and the robot forgets what it did.';
+  $('reset').textContent = 'Reset environment';
+  $('reset-hint').textContent = 'Clears the room, the log and everything the robot remembers. The settings above stay.';
 }
 $('reset').addEventListener('click', () => {
   if (!sure) {
     sure = true;
-    $('reset').textContent = 'Yes, empty the room';
+    $('reset').textContent = 'Yes, reset everything';
     $('reset-hint').textContent = 'This can\'t be undone.';
     return;
   }

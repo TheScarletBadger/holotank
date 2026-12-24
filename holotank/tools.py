@@ -7,18 +7,24 @@ the result once it has finished. Nothing changes if a ToolError is raised.
 import ast
 import inspect
 import math
+import random
 import re
 from dataclasses import replace
 
-from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SPOTLIGHTS, SIZE_WORDS, SPECS, label)
+from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SPOTLIGHTS, READY_MADE, SIZE_WORDS, SPECS, label)
 from .paint import (MAX_LAYERS, PATTERNS, Layer, clean_svg, listed, pattern_name, surface_name, surface_size)
 from .placement import (as_kind, as_name, as_point, corner_name, corner_point, find_item, find_layer, heading_to, is_number,
                         nearest_fit, place, problem, wall_name)
+from .poems import pick
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
                     facing as facing_text, fmt, point)
 
 NO_FACING = "A spotlight has no facing, so that was ignored. Aim it with target, such as target=[0, 2]."
 NO_TARGET = "Only a spotlight has a target, so that was ignored."
+NO_PICTURE = "Only a picture frame has a picture and a title, so those were ignored."
+PAINT_BY_USING = "A canvas gets its picture when you use it, so picture and title were ignored."
+COVERS = ("red", "teal", "mustard", "navy", "terracotta", "green")     # books in a bookcase
+PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.js is a little shorter
 PAINT_REACH = 1.0           # the robot paints from this close to a surface
 STAND_GAP = RADIUS + 0.02   # from the edge of a seat to where the robot stands before sitting
 SIT_BACK = 0.2              # how far behind the seat's front edge it sits
@@ -156,6 +162,35 @@ def pick_size(item, size, notes):
     raise ToolError(f'size for a {label(item.kind)} must be "small", "medium", "large" or [{", ".join(names)}] in metres: {ranges}.')
 
 
+def short(text, longest):
+    """A title or sentence of the model's, on one line, or None."""
+    return " ".join(str(text or "").replace('"', "'").split())[:longest] or None
+
+
+def pick_picture(item, picture, title, notes):
+    """Put a picture in a frame. Returns the frame, and the height / width of a drawing."""
+    ratio = None
+    if picture is not None:
+        name = str(picture).strip()
+        if "<svg" in name:
+            name, ratio, left_out = clean_svg(name)
+            if left_out:
+                notes.append(f"Left out of the drawing: {', '.join(left_out)}.")
+        elif name.lower() not in READY_MADE:
+            try:
+                name = pattern_name(name)
+            except ToolError:
+                raise ToolError("picture must be your own drawing as a complete SVG, such as <svg viewBox='0 0 100 75'><circle cx='50' "
+                                f"cy='40' r='20' fill='gold'/></svg>, or a pattern: {', '.join(PATTERNS)}. Say what it is called with title.") from None
+        else:
+            name = name.lower()
+        # A title belongs to its picture, so a new picture doesn't keep the old one.
+        item = replace(item, picture=name, title=None)
+    if title is not None:
+        item = replace(item, title=short(title, 80))
+    return item, ratio
+
+
 def floor_target(world, value, name):
     """Where a spotlight points: [x, y], the centre, or an object."""
     if isinstance(value, str):
@@ -257,7 +292,7 @@ def move(world, to=None, face=None):
     return result
 
 
-def conjure_object(world, type, at=None, facing=None, color=None, size=None, target=None):
+def conjure_object(world, type, at=None, facing=None, color=None, size=None, target=None, picture=None, title=None):
     """Make a new object appear."""
     kind = as_kind(type)
     if kind not in SPECS:
@@ -272,8 +307,20 @@ def conjure_object(world, type, at=None, facing=None, color=None, size=None, tar
                         f"Remove one first: {', '.join(i.id for i in same)}.")
     notes = []
     item = Item("", kind, 0.0, 0.0, spec.w, spec.d, spec.h, heading=180.0, color=spec.color, lit=spec.light)
+    if kind == "book":
+        item = replace(item, poem=pick(world.read, [i.poem for i in world.items.values()]))
     if color is not None:
         item = replace(item, color=pick_color(color))
+    if kind == "picture_frame":
+        item, ratio = pick_picture(item, picture or random.choice(list(READY_MADE)), title, notes)
+        if picture is None and title is not None:
+            notes.append(f"No picture was given, so it shows {READY_MADE[item.picture]}.")
+        if ratio and size is None:      # the frame takes the shape of the drawing
+            w = math.sqrt(spec.w * spec.h / ratio)
+            w, h = (min(max(v, u / 2), u * 2) for v, u in ((w, spec.w), (w * ratio, spec.h)))
+            item = replace(item, w=round(w, 3), h=round(h, 3))
+    elif picture is not None or title is not None:
+        notes.append(PAINT_BY_USING if item.spec.paints else NO_PICTURE)
     if size is not None:
         item = pick_size(item, size, notes)
     if kind == "spotlight":
@@ -287,15 +334,16 @@ def conjure_object(world, type, at=None, facing=None, color=None, size=None, tar
     phases_for = replace(item, id=world.new_id(kind))
     aside = step_aside(world, [item]) is not None
     world.begin(change_room(world, [phases_for], middle(item), lambda: world.put(phases_for)))
-    return lambda: (f"Conjured {phases_for.id} ({world.name(item)}) {world.where(item)}."
+    return lambda: (f"Conjured {phases_for.id} ({world.name(item)}{world.contents(item)}) {world.where(item)}."
                     + (f" Stepped aside to {point(world.pos)} to make room." if aside else "") + "".join(f" {n}" for n in notes))
 
 
-def modify_object(world, object, at=None, facing=None, color=None, size=None, target=None):
-    """Move, turn, recolour, resize or re-aim an object."""
+def modify_object(world, object, at=None, facing=None, color=None, size=None, target=None, picture=None, title=None):
+    """Move, turn, recolour, resize or re-aim an object, or change what a picture frame shows."""
     old = find_item(world, object, "object")
-    if all(v is None for v in (at, facing, color, size, target)):
-        raise ToolError("Say what to change: at, facing, color, size" + (" or target." if old.kind == "spotlight" else "."))
+    if all(v is None for v in (at, facing, color, size, target, picture, title)):
+        raise ToolError("Say what to change: at, facing, color, size"
+                        + (" or target." if old.kind == "spotlight" else ", picture or title." if old.kind == "picture_frame" else "."))
     item, notes = old, []
     if color is not None:
         if old.kind == "block":
@@ -303,6 +351,11 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
         item = replace(item, color=pick_color(color))
     if size is not None:
         item = pick_size(item, size, notes)
+    if picture is not None or title is not None:
+        if old.kind == "picture_frame":
+            item, _ = pick_picture(item, picture, title, notes)
+        else:
+            notes.append(PAINT_BY_USING if item.spec.paints else NO_PICTURE)
     if target is not None and old.kind != "spotlight":
         notes.append(NO_TARGET)
     kids = world.children(old.id)
@@ -341,7 +394,7 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
                             must_stand=reshaped and world.sitting == old.id))
 
     def result():
-        text = f"Changed {item.id}: {world.describe_item(item).split(': ', 1)[1].split('. ')[0].rstrip('.')}."
+        text = f"Changed {item.id}: {world.outline(item)}."
         if kids:
             text += f" {', '.join(k.id for k in kids)} moved with it."
         return text + (f" Stepped aside to {point(world.pos)} to make room." if aside else "") + "".join(f" {n}" for n in notes)
@@ -359,14 +412,36 @@ def remove_object(world, object):
     return lambda: f"Removed {item.id}."
 
 
+def approach(world, item):
+    """The path to within reach of something, and the spot where it ends."""
+    base = world.items[item.on] if item.on else item
+    path = None
+    if item.kind == "bookcase" or item.spec.paints:     # from the front if possible
+        front = item.world(0, item.d / 2 + RADIUS + (0.04 if item.spec.paints else 0.15))
+        path = shortest(world, [(front, 0)])
+        if path is None and item.spec.paints:
+            raise ToolError(f"Can't get to the front of {item.id}: {blockers(world, [front], (item.id,))}.")
+    if path is None:
+        path = beside(world, base)
+    if path is None:
+        gap = RADIUS + 0.15
+        sides = [base.world(u * (base.w / 2 + gap), v * (base.d / 2 + gap)) for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1))]
+        raise ToolError(f"Can't reach {item.id}: {blockers(world, sides, (base.id,))}.")
+    return path, path[-1] if path else world.origin
+
+
 def use_object(world, object):
-    """Sit on a seat, or switch a light on or off."""
+    """Sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint a picture on a canvas."""
     item = find_item(world, object, "object")
     if item.spec.seat:
         return sit_on(world, item)
+    if item.spec.reads:
+        return read_from(world, item)
+    if item.spec.paints:
+        return stand_at(world, item)
     if not item.spec.light:
-        usable = [i.id for i in world.items.values() if i.spec.seat or i.spec.light]
-        raise ToolError(f"{item.id} can't be used. Seats and lights can. In the room: {', '.join(usable) or 'none'}.")
+        usable = [i.id for i in world.items.values() if i.spec.use]
+        raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases and canvases can. In the room: {', '.join(usable) or 'none'}.")
 
     def switch():
         now = world.items[item.id]
@@ -375,17 +450,90 @@ def use_object(world, object):
         phases = [] if world.sitting or math.dist(world.pos, item.pos) < 0.3 else [("turn", bearing(world.pos, item.pos))]
         phases += gesture(world, "point", middle(item), switch, 0.6, 0.5)
     else:
-        base = world.items[item.on] if item.on else item
-        path = beside(world, base)
-        if path is None:
-            gap = RADIUS + 0.15
-            sides = [base.world(u * (base.w / 2 + gap), v * (base.d / 2 + gap)) for u, v in ((1, 0), (-1, 0), (0, 1), (0, -1))]
-            raise ToolError(f"Can't reach {item.id}: {blockers(world, sides, (base.id,))}.")
-        end = path[-1] if path else world.origin
+        path, end = approach(world, item)
         phases = walk(world, path, bearing(end, item.pos))
         phases += gesture(world, "reach", (item.x, item.y, item.z + item.h * 0.6), switch, 0.5, 0.45)
     world.begin(phases)
     return lambda: f"Switched {item.id} {'on' if not item.lit else 'off'}."
+
+
+def read_from(world, item):
+    """Take a book and open it, back in the seat if the robot was sitting. It stays open until put_down() or the next command."""
+    poem = item.poem or pick(world.read)
+    path, end = approach(world, item)
+    at = (item.x, item.y, item.z + item.h * 0.6)
+    cover = COLORS.get(item.color, item.color) if item.kind == "book" else COLORS[random.choice(COVERS)]
+
+    seat, spot, stand = world.items.get(world.sitting), world.pos, world.stand
+
+    def holding(kind):
+        return {"kind": kind, "at": [round(v, 3) for v in at], "cover": cover, "object": item.id if item.kind == "book" else None}
+
+    def reach():
+        world.gesture = {"kind": "reach", "at": [round(v, 3) for v in at]}
+
+    def take():
+        world.gesture = holding("carry")
+
+    def look_inside():
+        world.open_book(poem, holding("read"))
+    phases = walk(world, path, bearing(end, item.pos)) + [("do", reach), ("wait", 0.7)]
+    if seat:
+        back = [*reversed(path[:-1]), stand] if path else []
+        phases += ([("do", take), ("wait", 0.4)] + ([("walk", back)] if back else []) + [("turn", seat.heading)] + sit_down(world, seat, stand, spot)
+                   + [("do", look_inside)])
+    else:
+        phases += [("do", look_inside), ("wait", 0.4)]
+    if item.kind == "bookcase" and not seat:     # turn round, or its nose is in the shelves
+        phases.append(("turn", bearing(item.pos, end)))
+    world.begin(phases + [("wait", 0.6)])
+    return lambda: f"Read {poem}."
+
+
+def brush(item, kind):
+    """The gesture of holding a brush up to a canvas, ready ("brush") or painting ("paint")."""
+    wide = min(item.w * 0.92, item.h * 2 / 3)       # as in web/objects.js
+    at = (*item.world(0, 0.1), item.h * 0.37 + wide * 0.375)
+    return {"kind": kind, "at": [round(v, 3) for v in at], "wide": round(wide, 3)}
+
+
+def stand_at(world, item):
+    """Go to a canvas and pick up the brush. The model is then asked for a picture, which paint_canvas() puts on it."""
+    path, end = approach(world, item)
+
+    def pick_up():
+        world.painting, world.gesture = item.id, brush(item, "brush")
+    world.begin(walk(world, path, bearing(end, item.pos)) + [("do", pick_up), ("wait", 0.5)])
+    return lambda: f"At {item.id} with a brush."
+
+
+def paint_canvas(world, object, picture, title=None, about=None):
+    """Paint a drawing on a canvas, over whatever was there."""
+    item = find_item(world, object, "object")
+    if not item.spec.paints:
+        raise ToolError(f"{item.id} isn't a canvas.")
+    drawing, _, left_out = clean_svg(picture)
+    path, end = approach(world, item)
+    painted = replace(item, picture=drawing, title=short(title, 80), about=(short(about, 200) or "").rstrip(".") or None)
+
+    def pick_up():
+        world.painting, world.gesture = item.id, brush(item, "brush")
+
+    def paint():
+        world.gesture = brush(item, "paint")
+        world.put(painted)
+    world.begin(walk(world, path, bearing(end, item.pos)) + [("do", pick_up), ("wait", 0.4), ("do", paint), ("wait", PAINT_TIME),
+                                                             ("do", world.put_down)])
+    name = f'"{painted.title}"' if painted.title else "a picture"
+    return lambda: (f"Painted {name} on {item.id}."
+                    + (f" Left out of the drawing: {', '.join(left_out)}." if left_out else ""))
+
+
+def sit_down(world, seat, stand, spot):
+    """Phases for sitting down from where the robot stands."""
+    def settle():
+        world.sitting, world.stand = seat.id, stand
+    return [("do", settle), ("slide", spot, True, 1.4)]
 
 
 def sit_on(world, seat):
@@ -414,10 +562,7 @@ def sit_on(world, seat):
         raise ToolError(f"Can't get to {seat.id}: {blockers(world, spots, (seat.id,))}. "
                         "It needs 0.75 m of clear floor in front" + (" or to one side." if seat.spec.side_entry else "."))
     _, path, stand, spot = best
-
-    def settle():
-        world.sitting, world.stand = seat.id, stand
-    world.begin(walk(world, path, seat.heading) + [("do", settle), ("slide", spot, True, 1.4)])
+    world.begin(walk(world, path, seat.heading) + sit_down(world, seat, stand, spot))
     return lambda: f"Sat down on {seat.id} at {point(world.pos)}, facing {facing_text(world.heading)}."
 
 
@@ -611,7 +756,8 @@ def reset(world):
 
 TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, paint_surface,
                                     remove_paint, wait)}
-TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset)}
+# Not offered to the model as they are.
+TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas)}
 
 
 def parse(text):
@@ -642,4 +788,6 @@ def start(world: World, name, args):
     missing = [k for k, p in allowed.items() if p.default is p.empty and args.get(k) is None]
     if missing:
         raise ToolError(f"{name} needs {' and '.join(missing)}.")
+    if name != "paint_canvas":      # the brush is already in its hand
+        world.put_down()
     return func(world, **args)

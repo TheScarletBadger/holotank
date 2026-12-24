@@ -1,4 +1,4 @@
-"""The robot's mind. It takes stock and makes a plan in broad strokes, carries it out turn by turn, then takes stock again."""
+"""The robot's mind. It takes stock and plans a few actions towards an objective, carries them out, then takes stock again."""
 import asyncio
 import json
 import logging
@@ -16,24 +16,52 @@ from .tools import TOOLS
 
 log = logging.getLogger("holotank")
 
-SYSTEM = """\
+BODY = """\
 You now have a body: a small robot standing in a room, 10 by 10 metres and 4 metres high. The tools you have are what your \
 body can do. The room and everything in it stay as you leave them.
 
 Nobody is giving you instructions and there is no task. There is no user in this conversation, only you and the room. Your \
-memory and senses arrive by themselves each turn. From here on, every choice is yours.
+memory and senses arrive by themselves each turn. From here on, every choice is yours."""
 
-Your body can walk, sit, switch lights on and off, make, change and remove furniture, lights, plants and other objects, and \
-paint the walls, floor and ceiling with colours, patterns or your own drawings. What you sense of the room is complete: nothing \
-is hidden.
+def options():
+    """Everything that can be made, by what it is for."""
+    notes = {"book": " (always the same poem)", "bookcase": " (a different poem each time)", "canvas": " (starts blank)"}
+    groups, left = [], dict(SPECS)
+    for use, fits in (("Sit on", lambda s: s.seat), ("Read", lambda s: s.reads), ("Paint a picture on", lambda s: s.paints),
+                      ("Switch on or off", lambda s: s.light), ("Put small things on", lambda s: s.surface),
+                      ("Show a picture you draw or choose", lambda s: s is SPECS["picture_frame"]), ("Only to look at", lambda s: True)):
+        found = [kind for kind, spec in left.items() if fits(spec)]
+        groups.append(f"{use}: {', '.join(k + notes.get(k, '') for k in found)}" + (" (made already switched on)" if use.startswith("Switch") else ""))
+        left = {k: s for k, s in left.items() if k not in found}
+    return "WHAT YOU CAN MAKE, AND WHAT IT IS FOR\n" + "\n".join(groups)
 
-You live in plans. First you take stock and settle on something you want, in broad strokes. Then you carry it out with your \
-tools, one or several in a turn, over as many turns as it takes. Then you take stock again.
+
+SYSTEM = BODY + f"""
+
+Your body can walk, sit, read, switch lights on and off, make, change and remove objects, paint pictures on a canvas, and paint \
+the walls, floor and ceiling with colours, patterns or your own drawings. What you sense of the room is complete: nothing is hidden.
+
+{options()}
+
+You live in short plans. First you take stock and settle on one objective, with a list of up to five actions to reach it. Then \
+you carry them out with your tools. Then you take stock again and choose your next objective.
 
 Positions are [x, y] in metres: x runs west to east, y runs south to north, and [0, 0] is the centre of the room."""
 
-PLAN_TURNS = 8            # turns spent on a plan before the robot takes stock again
-MAX_ACTIONS = 8           # in one turn
+# Used just after it has read something. Told about its plans here, it thinks about furniture instead of the text.
+READING = BODY + """
+
+You are reading. When you finish a text, a thought about it comes to you: what it says to you, or what you make of it."""
+
+# Used while it stands at a canvas.
+PAINTER = BODY + """
+
+You are standing at a canvas with a brush in your hand. What to paint on it is up to you."""
+
+MAX_STEPS = 5             # actions in one plan. The system text and the tools below say "five" too
+PAINT_TRIES = 3           # at a drawing with mistakes in it
+MAX_FAILURES = 3          # tries that come to nothing before a plan is given up
+LINGER = 3                # seconds a book stays open after the thought about it
 SHOWN = 300               # log entries sent to a browser when it opens
 RETRY = (3, 10, 30)       # seconds to wait after each failure in a row, then give up
 MAX_LOG = 20_000_000      # bytes before a new log file is started
@@ -61,16 +89,21 @@ COLOR = words('A colour name or "#rrggbb"')
 SIZE = either('"small", "medium" or "large", or a list of numbers in metres: [width, depth, height], [width, depth] for rugs, '
               '[width, height] for things on walls')
 TARGET = numbers("Spotlights only: the point on the floor it shines at")
+PICTURE = words("Picture frames only: what the picture shows. Your own drawing of anything, as a complete SVG: "
+                "<svg viewBox='0 0 100 75'>...</svg>, or the name of a pattern")
+TITLE = words("Picture frames only: what the picture is called")
 ABILITIES = {
     "move": ("Walk somewhere, turn to face something, or both.",
              {"to": either('[x, y], a wall, a corner, or the id of an object or painted layer'), "face": FACING}, ()),
     "conjure_object": ("Make an object appear.",
                        {"type": words("What to make", SPECS), "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE,
-                        "target": TARGET}, ("type", "at")),
-    "modify_object": ("Move, turn, recolour or resize an object that is in the room.",
-                      {"object": ITEM, "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE, "target": TARGET}, ("object",)),
+                        "target": TARGET, "picture": PICTURE, "title": TITLE}, ("type", "at")),
+    "modify_object": ("Move, turn, recolour or resize an object that is in the room, or change the picture in a frame.",
+                      {"object": ITEM, "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE, "target": TARGET,
+                       "picture": PICTURE, "title": TITLE}, ("object",)),
     "remove_object": ("Make an object disappear.", {"object": ITEM}, ("object",)),
-    "use_object": ("Sit on a seat, or switch a light on or off.", {"object": ITEM}, ("object",)),
+    "use_object": ("Walk to an object and use it: sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint a picture on a "
+                   "canvas. For a canvas you are then asked for the picture.", {"object": ITEM}, ("object",)),
     "paint_surface": (
         "Paint a wall, the floor or the ceiling. Give one of color, pattern or art. Leave out at and size to cover the whole surface. "
         "Layers stack, so a drawing can go on top of a background.",
@@ -93,20 +126,32 @@ def schema(name, text, options, needed):
 
 
 # Offered in turn, never together: given the choice, models plan and plan and never act.
-PLANNING = [schema("make_plan", "Take stock of your situation and the room, then settle on what you want to do for the next while.", {
+PLANNING = [schema("make_plan", "Take stock of your situation and the room, then settle on your next objective and the actions to reach it.", {
     "assessment": words("How things stand: what you notice about the room and yourself, and what you make of it"),
-    "plan": words("What you want, in broad strokes: one short sentence starting with 'I want to'. An aim that takes several "
-                  "actions, not the next action. It appears in a thought bubble beside your head")}, ("assessment", "plan"))]
+    "objective": words("What you want next, in one short sentence starting with 'I want to'. It can be simple or elaborate, and "
+                       "something bigger can carry on in your next plan. It appears in a thought bubble beside your head"),
+    "actions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_STEPS, "description":
+                "One to five actions, in the order you will do them, each in a few plain words. One action is one thing your body does: "
+                "walk somewhere, make, change or remove one object, use one, paint or strip one surface, or wait. Using "
+                "or painting something includes walking to it"}},
+    ("assessment", "objective", "actions"))]
 ACTING = [schema(name, *ability) for name, ability in ABILITIES.items()] + [
-    schema("finish_plan", "Say that your plan is done, or that you no longer want it. You then take stock and make a new one.",
-           {"outcome": words("How it turned out, in one short sentence")}, ("outcome",))]
+    schema("finish_plan", "End your plan before all its actions are done, because you already have what you wanted or no longer want it. "
+           "You then take stock and make a new one.", {"outcome": words("How it turned out, in one short sentence")}, ("outcome",))]
+PONDERING = [schema("think", "The thought that comes to you about the text.", {
+    "thought": words("The thought, in one or two short sentences. It appears in a thought bubble beside your head")}, ("thought",))]
+
+PAINTING = [schema("paint", "Paint your picture on the canvas.", {
+    "picture": words("The whole picture as one complete SVG: <svg viewBox='0 0 400 300'>...</svg>. The canvas is 4 wide by 3 high"),
+    "title": words("What the picture is called"),
+    "about": words("What it shows, in one short sentence")}, ("picture", "title", "about"))]
 
 
 def tidy(args):
     """Arguments as the tools expect them. Models often leave options empty or put lists in quotes."""
     result = {}
     for name, value in args.items():
-        if isinstance(value, str) and name not in ("art", "name"):
+        if isinstance(value, str) and name not in ("art", "name", "picture", "title"):
             value = value.strip()
             listed = re.fullmatch(r"(?:metres|meters|m)?\s*:?\s*(\[.*\])", value, re.S)
             if listed or name in ("repeat", "seconds"):
@@ -118,6 +163,18 @@ def tidy(args):
             continue
         result[name] = value
     return result
+
+
+def listed_steps(value):
+    """The actions of a plan as short texts. Models don't always keep to a list of texts."""
+    if isinstance(value, str):
+        try:
+            value = json.loads(value)
+        except ValueError:
+            value = re.split(r"\n+|\s+(?=\d{1,2}[.)]\s)", value)
+    texts = [" ".join(map(str, v.values())) if isinstance(v, dict) else str(v) for v in (value if isinstance(value, list) else [value or ""])]
+    texts = [re.sub(r"^(\d{1,2}[.):]|[-*•])\s*", "", " ".join(t.split()))[:160] for t in texts]
+    return [t for t in texts if t][:MAX_STEPS]
 
 
 # ---- the log, which is also the robot's memory -----------------------------------------
@@ -134,11 +191,25 @@ class Journal:
                 for line in file.read_text(encoding="utf-8", errors="replace").splitlines():
                     try:
                         entry = json.loads(line)
-                        if entry["kind"] in ("plan", "turn", "note", "reset") and isinstance(entry["id"], int):
+                        if entry["kind"] == "reset":        # how older versions marked a fresh start
+                            self.entries.clear()
+                        elif entry["kind"] in ("plan", "turn", "note") and isinstance(entry["id"], int):
                             self.entries.append(entry)
                     except (ValueError, KeyError, TypeError):
                         continue        # a line cut short when the window was closed
         self.next_id = max((e["id"] for e in self.entries), default=0) + 1
+        self.first = 0      # entries with lower ids were cleared, so they are gone for good
+
+    def clear(self):
+        self.entries.clear()
+        self.first = self.next_id
+        try:
+            self.file.unlink(missing_ok=True)
+        except OSError as error:
+            log.error("Could not clear the log: %s", error)
+
+    def next_turn(self):
+        return next((e["turn"] for e in reversed(self.entries) if e["kind"] == "turn"), 0) + 1
 
     def new(self, kind, **fields):
         entry = {"id": self.next_id, "time": time.time(), "kind": kind, **fields}
@@ -155,41 +226,65 @@ class Journal:
             log.error("Could not write the log: %s", error)
 
     def life(self):
-        """Plans and turns since the room was last reset, oldest first."""
-        found = []
-        for entry in reversed(self.entries):
-            if entry["kind"] == "reset":
-                break
-            if entry["kind"] in ("plan", "turn"):
-                found.append(entry)
-        return found[::-1]
+        """Every plan and turn, oldest first."""
+        return [e for e in self.entries if e["kind"] in ("plan", "turn")]
+
+
+def plan_size(plan):
+    """How many actions a plan allows. One without a list, as in older logs, gets the most there can be."""
+    return len(plan.get("steps") or ()) or MAX_STEPS
+
+
+def progress(life):
+    """The latest plan, how many of its actions are done, how many tries failed, and why it is over ("" while it isn't)."""
+    done, failed, ended = 0, 0, False
+    for entry in reversed(life):
+        if entry["kind"] == "plan":
+            over = "ended" if ended else "done" if done >= plan_size(entry) else "failed" if failed >= MAX_FAILURES else ""
+            return entry, done, failed, over
+        if entry.get("by_hand"):
+            continue
+        for action in entry["actions"]:
+            if action["tool"] == "finish_plan" and action["ok"]:
+                ended = True
+            else:
+                done += action["ok"] is True
+                failed += action["ok"] is False
+        failed += "said" in entry       # a turn without any action
+    return None, 0, 0, ""
 
 
 def current_plan(life):
-    """The plan being carried out and the turns spent on it so far, or (None, 0)."""
-    worked = 0
-    for entry in reversed(life):
-        if entry["kind"] == "plan":
-            return entry, worked
-        if any(a["tool"] == "finish_plan" and a["ok"] for a in entry["actions"]):
-            break
-        worked += 1
-    return None, 0
+    """The plan being carried out and how many of its actions are done, or (None, 0)."""
+    plan, done, _, over = progress(life)
+    return (None, 0) if over or not plan else (plan, done)
 
 
-def remember(entry):
-    """One plan or turn as the robot remembers it."""
+def remember(entry, longest=100_000):
+    """One plan or turn as the robot remembers it, with texts cut to a length that leaves room for the rest."""
     if entry["kind"] == "plan":
-        return f"You took stock: {entry['assessment']}\nYour plan: {entry['plan']}"
+        steps = "".join(f"\n{n}. {step}" for n, step in enumerate(entry.get("steps") or (), 1))
+        return f"You took stock: {entry['assessment']}\nYour plan: {entry['plan']}{steps}"
     lines = []
     for action in entry["actions"]:
         if action["tool"] == "finish_plan" and action["ok"]:
-            lines.append(f"You finished the plan: {action['args'].get('outcome', '')}")
+            lines.append(f"You ended the plan: {action['args'].get('outcome', '')}")
             continue
-        shown = ", ".join(f"{k}: {'(your drawing)' if k == 'art' else json.dumps(v, ensure_ascii=False)[:160]}"
+        shown = ", ".join(f"{k}: {'(your drawing)' if k in ('art', 'picture') and '<svg' in str(v) else json.dumps(v, ensure_ascii=False)[:160]}"
                           for k, v in (action["args"] or {}).items())
         lines += [f"You did: {action['tool']}, {shown or 'as it is'}", f"Result: {action['result'] or 'You stopped halfway.'}"]
+        if action.get("poem"):
+            lines.append(f"The text:\n{cut(action['poem']['text'], longest)}")
+        if (action.get("painting") or {}).get("about"):
+            lines.append(f"It shows: {action['painting']['about']}")
+        if action.get("thought"):
+            lines.append(f"You thought: {action['thought']}")
+    # What it wrote instead is left out: shown that, models copy it and write again instead of acting.
     return f"Turn {entry['turn']}. " + "\n".join(lines or ["You called no tool, so your body did nothing."])
+
+
+def cut(text, longest):
+    return text if len(text) <= longest else text[:longest].rsplit("\n", 1)[0] + "\n(The rest has faded.)"
 
 
 # ---- the mind ------------------------------------------------------------------------
@@ -202,7 +297,11 @@ class Mind:
         self.journal = Journal(folder / "log.jsonl")
         self.state, self.detail = "paused", ""
         self.wanted = False             # should it be running?
-        self.task = self.thinking = self.connection = self.http = None
+        self.task = self.connection = self.http = None
+        self.thinking = set()           # requests the model is working on
+        self.reading = False            # is it thinking about something it read?
+        self.painting = ""              # "composing" while it thinks of a picture, then "painting"
+        self.bubble = None              # the latest thing to show in the thought bubble: {"id", "text"}
         self.prepared = None            # the settings the model was made ready with
         self.preparing = asyncio.Lock()
         self.stopping = asyncio.Event()
@@ -214,9 +313,12 @@ class Mind:
     # -- what the browser sees
 
     def status(self):
-        plan, _ = current_plan(self.journal.life())
+        plan, done, _, over = progress(self.journal.life())
+        if over and not self.reading:       # the last action of a plan can be reading, which takes a while
+            plan = None
         return {"type": "mind", "state": self.state, "detail": self.detail, "running": self.wanted,
-                "model": self.settings.server["model"], "plan": plan and {"id": plan["id"], "text": plan["plan"]}}
+                "model": self.settings.server["model"], "plan": plan and {"id": plan["id"], "text": plan["plan"], "steps": plan.get("steps") or [], "done": done},
+                "reading": self.reading, "painting": self.painting, "bubble": self.bubble}
 
     async def show(self, state, detail=""):
         self.state, self.detail = state, detail
@@ -234,6 +336,8 @@ class Mind:
         return task
 
     async def write(self, entry, finished=True):
+        if entry["id"] < self.journal.first:
+            return      # it belongs to an environment that has been reset
         if finished:
             self.journal.keep(entry)
         await self.session.broadcast({"type": "log", "entries": [entry]})
@@ -244,10 +348,14 @@ class Mind:
 
     # -- controls
 
+    @property
+    def idle(self):
+        return not self.task or self.task.done()
+
     def start(self):
         self.wanted = True
         self.stopping.clear()
-        if not self.task or self.task.done():
+        if self.idle:
             self.prepared = None        # the model may have been unloaded or changed in the meantime
             self.task = asyncio.ensure_future(self.live())
 
@@ -258,23 +366,52 @@ class Mind:
         await self.session.broadcast(self.status())
 
     def interrupt(self):
-        if self.thinking and not self.thinking.done():
-            self.thinking.cancel()
+        for request in list(self.thinking):
+            request.cancel()
 
     async def reset(self):
-        """Empty the room. The robot starts afresh, though the log keeps what happened before."""
+        """Everything back to the start: an empty room, an empty log and no memories."""
         self.life += 1
         self.interrupt()
         done = await self.session.run("reset", {})
         self.interrupt()        # it may have begun thinking about the old room again
-        self.oldest = 0
-        await self.write(self.journal.new("reset"))
+        self.journal.clear()
+        self.oldest, self.bubble = 0, None
+        await self.session.broadcast({"type": "log", "whole": True, "entries": []})
         await self.session.broadcast(self.status())
         return done
 
+    async def by_hand(self, name, args):
+        """A command from the command box. What is read or painted this way, the robot has read or painted too."""
+        done = await self.session.run(name, args)
+        poem, canvas = done.pop("poem", None), done.pop("canvas", None)
+        if poem or canvas:
+            action = {"tool": name, "args": args, **({"result": done["message"], "ok": True, "poem": poem} if poem else {"result": None, "ok": None})}
+            entry = self.journal.new("turn", turn=self.journal.next_turn(), reasoning="", actions=[action], by_hand=True)
+            self.later(self.finish_by_hand(entry, action, canvas))
+        return done
+
+    async def finish_by_hand(self, entry, action, canvas):
+        await self.write(entry, finished=False)
+        try:
+            if canvas:
+                done = await self.compose(entry, action, canvas)
+                action["ok"], action["result"] = done["ok"], done["message"]
+            else:
+                await self.ponder(entry, action)
+        except ConnectionProblem as problem:
+            await self.note(str(problem))
+        except asyncio.CancelledError:
+            if asyncio.current_task().cancelling():
+                raise
+        finally:
+            await self.write(entry)
+            if self.idle:
+                await self.show("paused")
+
     def apply(self):
         """Settings changed. Load the model now if the robot is paused; otherwise the next turn does it."""
-        if self.task and not self.task.done():
+        if not self.idle:
             return
 
         async def load():
@@ -288,7 +425,7 @@ class Mind:
 
     async def close(self):
         self.wanted = False
-        tasks = [t for t in (self.task, self.thinking, *self.background) if t and not t.done()]
+        tasks = [t for t in (self.task, *self.thinking, *self.background) if t and not t.done()]
         for task in tasks:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
@@ -358,48 +495,60 @@ class Mind:
             except asyncio.TimeoutError:
                 pass
 
+    @property
+    def limit(self):
+        """The longest reply to ask for, in tokens."""
+        return max(1500, min(6000, self.settings.server["context"] // 3))
+
+    async def ask(self, connection, system, message, offered):
+        request = asyncio.ensure_future(connection.chat(system, message, offered, self.settings.data["temperature"], self.limit))
+        self.thinking.add(request)
+        request.add_done_callback(self.thinking.discard)
+        return await request
+
     async def turn(self, connection):
         history, life = self.journal.life(), self.life
-        plan, worked = current_plan(history)
-        planning = plan is None or worked >= PLAN_TURNS
+        planning = current_plan(history)[0] is None
         offered = PLANNING if planning else ACTING
-        limit = max(1500, min(6000, self.settings.server["context"] // 3))
-        message = self.message(history, limit, offered, self.intent(plan, worked))
+        message = self.message(history, self.limit, offered, self.intent(history))
         await self.show("planning" if planning else "thinking")
-        self.thinking = asyncio.ensure_future(connection.chat(SYSTEM, message, offered, self.settings.data["temperature"], limit))
-        reply = await self.thinking
+        reply = await self.ask(connection, SYSTEM, message, offered)
         if reply.prompt_tokens > 200:
             self.letters_per_token = max(1.5, min(5.0, (len(message) + fixed(offered)) / reply.prompt_tokens))
         if self.life != life:
             return
         if planning:
-            made = next((args for tool, args in reply.calls if tool == "make_plan" and args and args.get("plan")), None)
+            made = next((args for tool, args in reply.calls if tool == "make_plan" and args and args.get("objective")), None)
             if made is None:        # some models just say it
                 said = re.search(r"I want to [^.!?\n]{4,250}[.!?]?", reply.text)
                 if not said:
                     raise ConnectionProblem("The model ran out of room before making a plan." if reply.cut_off
                                             else "The model answered without making a plan.")
-                made = {"plan": said[0]}
-            text = " ".join(str(made["plan"]).split())[:300]
-            log.info("Plan: %s", text)
-            await self.write(self.journal.new("plan", plan=text, assessment=str(made.get("assessment") or "").strip()[:2000],
-                                              reasoning=reply.reasoning))
+                made = {"objective": said[0], "actions": re.findall(r"^\s*\d{1,2}[.)]\s+(.+)$", reply.text, re.M)}
+            text, steps = " ".join(str(made["objective"]).split())[:300], listed_steps(made.get("actions"))
+            log.info("Plan: %s %s", text, "; ".join(steps))
+            entry = self.journal.new("plan", plan=text, steps=steps, assessment=str(made.get("assessment") or "").strip()[:2000],
+                                     reasoning=reply.reasoning)
+            self.bubble = {"id": str(entry["id"]), "text": text}
+            await self.write(entry)
             await self.show("planning")
             return
-        number = next((e["turn"] for e in reversed(history) if e["kind"] == "turn"), 0) + 1
-        entry = self.journal.new("turn", turn=number, reasoning=reply.reasoning, actions=[])
+        entry = self.journal.new("turn", turn=self.journal.next_turn(), reasoning=reply.reasoning, actions=[])
         if not reply.calls:
             entry["said"] = reply.text[:400] or ("(ran out of room while thinking)" if reply.cut_off else "")
         await self.show("acting")
         try:
-            for tool, args in reply.calls[:MAX_ACTIONS]:
+            for tool, args in reply.calls:
                 if not self.wanted or self.life != life:
                     break
-                if not await self.act(entry, tool, args) or tool == "finish_plan":
-                    break       # later steps may have depended on one that failed, so think again
+                if not await self.act(entry, tool, args):
+                    break       # later actions may have depended on one that failed, so think again
+                if current_plan(self.journal.life())[0] is None:
+                    break       # that was the last one
         finally:
-            if self.life == life:       # otherwise it belongs to a room that is gone
-                await self.write(entry)
+            await self.write(entry)
+        if self.life == life and progress(self.journal.life())[3] == "failed":
+            await self.note(f"{MAX_FAILURES} tries failed, so the robot gives up this plan and takes stock.")
 
     async def act(self, entry, tool, args):
         args = args and tidy(args)
@@ -417,28 +566,110 @@ class Mind:
             ok, result = False, f'Error: There is no tool called "{tool}". Tools: {", ".join(TOOLS)}, finish_plan.'
         else:
             done = await asyncio.shield(self.session.run(tool, args))
+            if done.get("canvas"):
+                done = await self.compose(entry, action, done["canvas"])
             ok, result = done["ok"], done["message"]
+            if done.get("poem"):
+                action["poem"] = done["poem"]
         action["ok"], action["result"] = ok, result
         await self.write(entry, finished=False)
+        if action.get("poem"):
+            await self.ponder(entry, action)
+        else:
+            await self.session.broadcast(self.status())     # one more action of the plan is done
         return ok
 
+    async def ponder(self, entry, action):
+        """The robot has a book open. Let a thought about the text come to it, then put the book down."""
+        poem, life = action["poem"], self.life
+        try:
+            connection = await self.ready()
+            self.reading = True
+            if self.idle:
+                self.state, self.detail = "paused", ""      # getting ready is over
+            await self.session.broadcast(self.status())
+            space = int((self.settings.server["context"] - self.limit) * 2.5) - len(READING) - 1000
+            reply = await self.ask(connection, READING, f"YOU HAVE JUST READ\n{poem['title']} by {poem['author']}\n\n"
+                                   + cut(poem["text"], max(400, space)), PONDERING)
+            self.reading = False
+            made = next((args["thought"] for tool, args in reply.calls if tool == "think" and args and args.get("thought")), reply.text)
+            thought = " ".join(str(made).split())[:400]
+            if thought and self.life == life:
+                log.info("Thought: %s", thought)
+                action["thought"], action["reasoning"] = thought, reply.reasoning
+                self.bubble = {"id": f"{entry['id']}-{len(entry['actions'])}", "text": thought}
+                await self.write(entry, finished=False)
+                await self.session.broadcast(self.status())
+                await asyncio.sleep(LINGER)
+        finally:
+            self.reading = False
+            if self.life == life:
+                await self.session.put_down()
+            await self.session.broadcast(self.status())
+
+    async def compose(self, entry, action, canvas):
+        """The robot stands at a canvas. Ask what it paints, and have it painted. Returns what session.run() would."""
+        life, error = self.life, ""
+        before = {**entry, "actions": [a for a in entry["actions"] if a is not action]}     # this turn up to now
+        history = [before if e is entry else e for e in self.journal.life() if e is not entry or before["actions"]]
+        try:
+            connection = await self.ready()
+            if self.idle:
+                self.state, self.detail = "paused", ""      # getting ready is over
+            for _ in range(PAINT_TRIES):
+                self.painting = "composing"
+                await self.session.broadcast(self.status())
+                item = self.session.world.items.get(canvas)
+                now = "is blank" if not item or not item.picture else f"has your picture{f' {item.title!r}' if item.title else ''} on it, which you will paint over"
+                where = f"\n\nYOU ARE AT {canvas}, brush in hand. It {now}." + (f"\nYour last try could not be painted. {error}" if error else "")
+                reply = await self.ask(connection, PAINTER, self.message(history, self.limit, PAINTING, self.intent(history) + where), PAINTING)
+                if self.life != life:
+                    return {"ok": False, "message": "You stopped halfway."}
+                made = next((args for tool, args in reply.calls if tool == "paint" and args and args.get("picture")), None)
+                drawn = re.search(r"<svg.*</svg>", reply.text, re.S)
+                if not made and drawn:      # some models just write it
+                    made = {"picture": drawn[0]}
+                if not made:
+                    error = "You ran out of room. Use fewer shapes." if reply.cut_off else "There was no picture in your answer."
+                    continue
+                self.painting = "painting"
+                await self.session.broadcast(self.status())
+                done = await asyncio.shield(self.session.run("paint_canvas", {"object": canvas, "picture": str(made["picture"]),
+                                                                              "title": made.get("title"), "about": made.get("about")}))
+                if done["ok"]:
+                    if self.life == life:
+                        item = self.session.world.items[canvas]
+                        action["painting"] = {"picture": item.picture, "title": item.title, "about": item.about}
+                        action["reasoning"] = reply.reasoning
+                    return done
+                error = done["message"].removeprefix("Error: ")
+            return {"ok": False, "message": f"Error: {canvas} is unchanged, because none of your {PAINT_TRIES} tries could be painted. {error}"}
+        finally:
+            self.painting = ""
+            if self.life == life:
+                await self.session.put_down()
+            await self.session.broadcast(self.status())
+
     @staticmethod
-    def intent(plan, worked):
+    def intent(history):
         """The end of the message: where the robot is with its plan."""
+        plan, done, failed, over = progress(history)
         if plan is None:
             return "None. Take stock and make one."
-        turns = f"{worked} turn{'' if worked == 1 else 's'}"
-        if worked >= PLAN_TURNS:
-            return (f"{plan['plan']} You have worked on it for {turns}. Take stock now: settle on what you want next, whether that "
-                    "is something new or more of the same.")
-        return plan["plan"] + (f" ({turns} so far. If it is done well enough, call finish_plan.)" if worked else "")
+        if over:
+            return {"done": "None. You have done every action of the last one.", "ended": "None. You ended the last one.",
+                    "failed": f"None. You gave up the last one after {failed} failed tries."}[over] + " Take stock and make the next one."
+        marks = {done: " (next)", **{n: " (done)" for n in range(done)}}
+        steps = "".join(f"\n{n + 1}. {step}{marks.get(n, '')}" for n, step in enumerate(plan.get("steps") or ()))
+        text = plan["plan"] + (steps or f"\n{done} of at most {MAX_STEPS} actions done.")
+        return text + (f"\n{failed} of your tries failed. After {MAX_FAILURES} the plan is over." if failed else "")
 
     def message(self, history, limit, offered, intent):
         """Memory, senses and plan. When memory outgrows the context the oldest part goes, a good piece at a time,
         because the model reads much faster when the start of the message is the same as last turn."""
         senses = f"WHAT YOU SENSE NOW\n{self.session.world.describe()}\n\nYOUR PLAN\n{intent}"
         room = int((self.settings.server["context"] - limit) * self.letters_per_token * 0.95) - fixed(offered) - len(senses) - 200
-        kept = [(e["id"], remember(e)) for e in history if e["id"] >= self.oldest]
+        kept = [(e["id"], remember(e, max(400, room // 3))) for e in history if e["id"] >= self.oldest]
         if sum(len(m) + 1 for _, m in kept) > room:
             while kept and sum(len(m) + 1 for _, m in kept) > room * 0.7:
                 kept.pop(0)

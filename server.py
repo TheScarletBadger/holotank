@@ -96,12 +96,16 @@ class Session:
                 world.begin([])
                 world.gesture = None
                 ok, message = False, "Error: something went wrong inside the tool. The details are in the server window."
-            if name in tools.TOOLS or not ok:
-                world.last_action = f"{name}: {message}"
+            if name in tools.TOOLS or name == "paint_canvas" or not ok:
+                world.last_action = f"{'use_object' if name == 'paint_canvas' else name}: {message}"
             log.info("  %s", message)
             self.save()
             await self.broadcast(self.picture())
-            return {"ok": ok, "message": message, "map": world.describe()}
+            return {"ok": ok, "message": message, "map": world.describe()} | (world.awaiting() if name == "use_object" else {})
+
+    async def put_down(self):
+        self.world.put_down()
+        await self.broadcast({"type": "pose", "robot": self.world.pose()})
 
 
 SESSION = web.AppKey("session", Session)
@@ -142,7 +146,7 @@ async def command(request):
     if name == "reset" and not args:
         return web.json_response(await asyncio.shield(request.app[MIND].reset()))
     # Shielded so closing the browser halfway through a walk doesn't freeze the robot mid-step.
-    return web.json_response(await asyncio.shield(session.run(name, args)))
+    return web.json_response(await asyncio.shield(request.app[MIND].by_hand(name, args)))
 
 
 async def state(request):

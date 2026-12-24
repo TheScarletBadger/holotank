@@ -175,7 +175,7 @@ def beside(item, ref, side):
     """Options along one side of another object. Seats turn to face tables; other things match its direction."""
     u, v = SIDES[side]
     ax, ay = ref.world(u, v)[0] - ref.x, ref.world(u, v)[1] - ref.y
-    seat_at_table = item.spec.seat and ref.spec.surface and ref.kind != "shelf"
+    seat_at_table = item.spec.seat and ref.spec.surface
     heading = bearing((ax, ay), (0, 0)) if seat_at_table else ref.heading
     if seat_at_table:
         gap = TUCKED if item.spec.side_entry else LEGROOM

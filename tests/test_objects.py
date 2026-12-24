@@ -1,13 +1,16 @@
 import json
 import math
 import random
+from dataclasses import replace
 
 import pytest
 
+from holotank import tools
 from holotank.catalogue import COLORS, SPECS
 from holotank.placement import problem
+from holotank.poems import POEMS
 from holotank.tools import TOOLS
-from holotank.world import HALF, RADIUS, ToolError, World
+from holotank.world import HALF, RADIUS, ToolError, World, facing
 from helpers import run
 
 
@@ -111,7 +114,7 @@ def test_small_misfits_are_put_right_and_mentioned(world):
     assert "Placed it 0." in text and "from [2.0, 1.0], because armchair_1 is in the way there." in text
     assert problem(world, lamp) is None and not lamp.overlaps(armchair)
     text = run(world, 'conjure_object(type="shelf", at=[5, 0], facing="west", size="large")')
-    assert "because it would stick out of the room there" in text and world.items["shelf_1"].x > 4.5
+    assert "because it would stick out of the room there" in text and world.items["bookcase_1"].x > 4.5
     text = run(world, 'conjure_object(type="rug", at=[-2, -2], size=[4, 4])')
     assert "Made it 4 x 3.2 m, as close as a rug can get to that size." in text and world.items["rug_1"].d == 3.2
     text = run(world, 'conjure_object(type="picture_frame", at="north wall", facing="east")')
@@ -260,3 +263,206 @@ def test_random_sessions_keep_the_room_sound(world, seed):
     assert done > 15
     world.describe()
     World.from_dict(json.loads(json.dumps(world.to_dict())))
+
+
+# ---- reading -----------------------------------------------------------------------
+
+
+def test_every_poem_can_be_read():
+    assert len(POEMS) == 96
+    for name, poem in POEMS.items():
+        assert name == f"{poem['title']} by {poem['author']}" and len(poem["text"]) > 100
+
+
+def test_a_bookcase_gives_every_poem_before_any_comes_back(world):
+    conjure(world, type="bookcase", at="north wall")
+    for n in range(len(POEMS)):
+        text = run(world, 'use_object(object="bookcase_1")')
+        assert text == f"Read {world.reading}." and len(world.read) == len(set(world.read)) == n + 1
+    assert world.origin[1] < 4.4 and facing(world.heading) == "south"
+    oldest = world.read[0]
+    assert run(world, 'use_object(object="bookcase_1")') == f"Read {oldest}." and world.read[-1] == oldest and len(world.read) == len(POEMS)
+    assert "READ SO FAR 56 others; " in world.describe()
+
+
+def test_a_book_keeps_its_poem_and_closes(world):
+    conjure(world, type="desk", at=[2, 0])
+    book = conjure(world, type="book", at="on desk_1", color="navy")
+    other = conjure(world, type="book", at=[-2, -2])
+    assert book.on == "desk_1" and book.poem in POEMS and other.poem not in (None, book.poem)
+    assert f"- book_1: navy book, containing {book.poem}, on desk_1 at [2.0, 0.0]." in world.describe()
+    assert run(world, 'use_object(object="book_1")') == f"Read {book.poem}."
+    assert world.gesture["kind"] == "read" and world.gesture["object"] == "book_1" and world.gesture["cover"] == COLORS["navy"]
+    assert world.pose()["gesture"] is world.gesture and math.dist(world.pos, book.pos) < 1.2
+    run(world, 'move(face="north")')           # the next thing it does closes the book
+    assert world.gesture is None and world.reading is None and world.read == [book.poem]
+    run(world, 'modify_object(object="book_1", at=[0, 3], color="red")')
+    assert run(world, 'use_object(object="book_1")') == f"Read {book.poem}." and world.read == [book.poem]
+    world.put_down()
+    world.reset()
+    assert world.read == [] and "READ SO FAR" not in world.describe()
+
+
+def test_the_room_says_what_can_be_used(world):
+    assert "CAN BE USED" not in world.describe()
+    for kind, at in (("vase", [3, 3]), ("sofa", [0, 2]), ("bookcase", "north wall"), ("floor_lamp", [-3, 0]), ("chair", [3, 0])):
+        conjure(world, type=kind, at=at)
+    assert "CAN BE USED sofa_1, chair_1 (sit); bookcase_1 (read); floor_lamp_1 (switch on or off)." in world.describe()
+    refuse(world, 'use_object(object="vase_1")', "bookcases and canvases can", "sofa_1, bookcase_1")
+
+
+def test_books_are_saved_and_old_shelves_become_bookcases(world):
+    conjure(world, type="book", at=[1, 1])
+    conjure(world, type="bookcase", at="north wall")
+    run(world, 'use_object(object="bookcase_1")')
+    data = json.loads(json.dumps(world.to_dict()))
+    again = World.from_dict(data)
+    assert again.items == world.items and again.read == world.read and again.gesture is None
+    data["items"][1] |= {"id": "shelf_1", "kind": "shelf"}
+    del data["read"], data["items"][1]["poem"]
+    data["items"][0]["poem"] = "Gone by Nobody"
+    old = World.from_dict(data)
+    assert old.items["shelf_1"].kind == "bookcase" and old.items["book_1"].poem in POEMS
+    assert run(old, 'use_object(object="shelf_1")').startswith("Read ")
+
+
+# ---- pictures ------------------------------------------------------------------------
+
+SEA = "<svg viewBox='0 0 200 100'><rect width='200' height='100' fill='sage'/><script>x</script><path d='M0 60 Q50 30 100 60 T200 60' stroke='navy'/></svg>"
+
+
+def test_the_robot_can_draw_the_picture_in_a_frame(world):
+    text = run(world, f'conjure_object(type="picture_frame", at="north wall", picture="{SEA}", title="Mt. Fuji  at \'sea\'")')
+    frame = world.items["picture_frame_1"]
+    assert text == ("Conjured picture_frame_1 (walnut picture frame showing a drawing called \"Mt. Fuji at 'sea'\") on the north wall at [0.0, 5.0]."
+                    " Left out of the drawing: script.")
+    assert frame.drawn and "script" not in frame.picture and "#9caf88" in frame.picture
+    assert frame.w == pytest.approx(2 * frame.h, abs=0.01) and frame.w * frame.h == pytest.approx(0.48, abs=0.01)
+    assert "walnut picture frame showing a drawing called" in world.describe() and "<svg" not in world.describe()
+    text = run(world, 'modify_object(object="picture_frame_1", color="gold")')
+    assert text.startswith("Changed picture_frame_1: gold picture frame showing a drawing called \"Mt. Fuji at 'sea'\", 1.0 m wide")
+    assert world.items["picture_frame_1"].picture == frame.picture
+    text = run(world, 'modify_object(object="picture_frame_1", picture="polka dots")')     # the old title goes with the old picture
+    assert "gold picture frame showing a polka dots pattern, 1.0 m wide" in text
+    assert "called \"Spots\"" in run(world, 'modify_object(object="picture_frame_1", title="Spots")')
+
+
+def test_frames_without_a_chosen_picture_say_what_they_show(world):
+    text = run(world, 'conjure_object(type="picture_frame", at="east wall")')
+    assert "a sunburst over hills" in text or "abstract shapes" in text
+    text = run(world, 'conjure_object(type="picture_frame", at="west wall", title="Storm")')
+    assert "called \"Storm\"" in text and "No picture was given, so it shows " in text
+    refuse(world, 'conjure_object(type="picture_frame", at="north wall", picture="a stormy sea")', "complete SVG", "damask", "title")
+    refuse(world, 'conjure_object(type="picture_frame", at="north wall", picture="<svg viewBox=\'0 0 1 1\'><circle></svg>")', "mistake")
+    refuse(world, 'modify_object(object="picture_frame_1")', "picture or title")
+    assert "Only a picture frame" in run(world, 'conjure_object(type="vase", at=[2, 2], picture="damask")')
+    assert "Only a picture frame" in run(world, 'modify_object(object="vase_1", title="Vase", color="red")')
+
+
+def test_drawings_are_only_sent_when_they_change(world):
+    run(world, f'conjure_object(type="picture_frame", at="north wall", picture="{SEA}")')
+    frame, version = world.items["picture_frame_1"], world.paint_version
+    whole, brief = world.snapshot(), world.snapshot(paint=False)
+    key = whole["objects"][0]["picture"]["key"]
+    assert whole["pictures"] == {key: frame.picture} and "pictures" not in brief and "<svg" not in json.dumps(brief)
+    run(world, 'modify_object(object="picture_frame_1", color="red")')
+    assert world.paint_version == version
+    run(world, f'modify_object(object="picture_frame_1", picture="{SEA.replace("navy", "red")}")')
+    assert world.paint_version == version + 1 and world.snapshot()["objects"][0]["picture"]["key"] != key
+    run(world, 'modify_object(object="picture_frame_1", picture="damask")')
+    assert world.snapshot()["objects"][0]["picture"] == {"kind": "pattern", "pattern": "damask", "colors": ["#7a2335", "#d8ab44"], "repeat": 0.24}
+    data = json.loads(json.dumps(world.to_dict()))
+    assert World.from_dict(data).items == world.items
+    for name in ("picture", "title"):
+        del data["items"][0][name]
+    assert World.from_dict(data).items["picture_frame_1"].picture in ("sunburst", "shapes")
+
+
+# ---- reading in a seat, and bookcases ---------------------------------------------------
+
+
+@pytest.mark.parametrize("what, at", [("book", "on table_1"), ("book", [1.6, 0.8]), ("bookcase", "north wall")])
+def test_a_seated_robot_fetches_its_book_and_reads_in_its_seat(world, what, at):
+    conjure(world, type="table", at=[3, -1])
+    conjure(world, type="armchair", at=[0, 2])
+    conjure(world, type=what, at=at)
+    run(world, 'use_object(object="armchair_1")')
+    seat, stand, heading = world.pos, world.stand, world.heading
+    finish, seen = tools.start(world, "use_object", {"object": f"{what}_1"}), []
+    while world.moving:
+        world.step(1 / 20)
+        kind = world.gesture and world.gesture["kind"]
+        if not seen or seen[-1] != (kind, bool(world.sitting)):
+            seen.append((kind, bool(world.sitting)))
+    assert finish() == f"Read {world.read[-1]}."
+    assert [k for k, _ in seen if k] == ["reach", "carry", "carry", "read"] and seen[-1] == ("read", True) and ("carry", False) in seen
+    assert (world.sitting, world.pos, world.stand, world.sit) == ("armchair_1", pytest.approx(seat), stand, 1)
+    assert world.heading == pytest.approx(heading) and world.gesture["object"] == ("book_1" if what == "book" else None)
+    run(world, 'move(to=[0, -3])')
+    assert not world.sitting and world.gesture is None
+
+
+def test_nothing_goes_on_top_of_a_bookcase(world):
+    conjure(world, type="bookcase", at="north wall")
+    refuse(world, 'conjure_object(type="vase", at="on bookcase_1")', "can't stand on bookcase_1", "table, coffee table, desk.")
+    conjure(world, type="book", at=[0, 0])
+    refuse(world, 'modify_object(object="book_1", at="on top of bookcase_1")', "can't stand on bookcase_1")
+    text = run(world, 'conjure_object(type="vase", at=[0, 4.8])')
+    assert world.items["vase_1"].on is None and world.items["vase_1"].z == 0, text
+
+
+def test_things_already_on_a_bookcase_stay_until_moved(world):
+    conjure(world, type="bookcase", at="north wall")
+    conjure(world, type="book", at=[0, 0])
+    case = world.items["bookcase_1"]
+    world.put(replace(world.items["book_1"], x=case.x, y=case.y, z=case.h, on=case.id))
+    old = World.from_dict(json.loads(json.dumps(world.to_dict())))
+    assert old.items["book_1"].on == "bookcase_1"
+    assert "book_1 moved with it" in run(old, 'modify_object(object="bookcase_1", at="east wall")')
+    assert run(old, 'use_object(object="book_1")').startswith("Read ")
+    run(old, 'modify_object(object="book_1", at=[1, 1])')
+    assert old.items["book_1"].on is None
+
+
+# ---- canvases ---------------------------------------------------------------------------
+
+
+def test_a_canvas_starts_blank_and_is_painted_by_using_it(world):
+    text = run(world, f'conjure_object(type="easel", at=[0, 2], picture="{SEA}", title="Sea")')
+    assert text == ("Conjured canvas_1 (oak canvas, blank) at [0.0, 2.0], facing south. "
+                    "A canvas gets its picture when you use it, so picture and title were ignored.")
+    assert "- canvas_1: oak canvas, blank, 0.9 x 0.7 m, 1.5 m high, at" in world.describe() and "canvas_1 (paint a picture)" in world.describe()
+    refuse(world, 'modify_object(object="canvas_1", title="Sea")', "when you use it")
+    assert run(world, 'use_object(object="canvas_1")') == "At canvas_1 with a brush."
+    assert world.awaiting() == {"canvas": "canvas_1"} and world.gesture["kind"] == "brush"
+    assert world.pos == pytest.approx((0, 1.26), abs=0.01) and world.heading == pytest.approx(0)
+    place = world.pos
+    refuse(world, 'paint_canvas(object="canvas_1", picture="<svg viewBox=\'0 0 4 3\'><circle></svg>")', "mistake")
+    assert world.painting and world.gesture             # still there, for another try
+    version, kinds = world.paint_version, []
+    finish = tools.start(world, "paint_canvas", {"object": "canvas_1", "picture": SEA, "title": 'The "Sea"', "about": "Waves\nat dusk."})
+    while world.moving:
+        world.step(1 / 20)
+        kinds.append((world.gesture or {}).get("kind"))
+    assert finish() == "Painted \"The 'Sea'\" on canvas_1. Left out of the drawing: script."
+    assert kinds.count("paint") > 90 and kinds[-1] is None and not world.painting and world.pos == place
+    assert "- canvas_1: oak canvas showing your painting \"The 'Sea'\" (Waves at dusk), 0.9 x 0.7 m" in world.describe()
+    assert world.paint_version == version + 1 and world.snapshot()["objects"][0]["picture"]["kind"] == "art"
+    assert World.from_dict(json.loads(json.dumps(world.to_dict()))).items == world.items
+    run(world, f'paint_canvas(object="canvas_1", picture="{SEA.replace("navy", "red")}")')     # over the old one, which takes its title along
+    assert "showing your painting, 0.9" in world.describe() and "red" in world.items["canvas_1"].picture
+
+
+def test_the_brush_is_put_down_for_anything_else(world):
+    conjure(world, type="canvas", at=[0, 2])
+    conjure(world, type="vase", at=[3, 3])
+    run(world, 'use_object(object="canvas_1")')
+    run(world, 'move(to=[0, 0])')
+    assert not world.awaiting() and world.gesture is None
+    refuse(world, f'paint_canvas(object="vase_1", picture="{SEA}")', "isn't a canvas")
+
+
+def test_a_canvas_is_painted_from_the_front(world):
+    conjure(world, type="canvas", at=[0, 4], facing="north")
+    world.put(replace(world.items["canvas_1"], y=4.6))
+    refuse(world, 'use_object(object="canvas_1")', "Can't get to the front of canvas_1")

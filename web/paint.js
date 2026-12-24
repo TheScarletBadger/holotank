@@ -6,8 +6,17 @@ const BLANK = new THREE.DataTexture(new Uint8Array(4), 1, 1);
 BLANK.needsUpdate = true;
 const REVEAL = 1.7;             // seconds from first outline to finished paint
 
+export const PAINTING = 5;      // seconds to paint a canvas
+export const STROKES = 12;      // one above the other, back and forth
+
+/** Where the brush is after a part (0 to 1) of the time: which stroke, and how far from left to right. */
+export function brushAt(part) {
+  const at = Math.min(part * STROKES, STROKES - 1e-6), row = Math.floor(at), along = at - row;
+  return { row, along, across: row % 2 ? 1 - along : along };
+}
+
 /** Draw SVG text at an exact pixel size. Browsers run no scripts and load nothing from SVG used as an image. */
-async function rasterise(svg, w, h, fit) {
+export async function rasterise(svg, w, h, fit) {
   const sized = svg.replace('<svg ', `<svg width="${w}" height="${h}" preserveAspectRatio="${fit}" `);
   const url = URL.createObjectURL(new Blob([sized], { type: 'image/svg+xml' }));
   try {
@@ -25,7 +34,7 @@ const aspectOf = svg => {
   return h / w;
 };
 
-async function drawLayer(ctx, layer, scale) {
+export async function drawLayer(ctx, layer, scale) {
   const x = Math.round(layer.x * scale), y = Math.round(layer.y * scale);
   const w = Math.max(1, Math.round(layer.w * scale)), h = Math.max(1, Math.round(layer.h * scale));
   if (layer.kind === 'color') {

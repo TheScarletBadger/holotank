@@ -25,14 +25,28 @@ The robot is paused whenever Holotank opens.
 | Ollama | Set from here | Set from here. At 100% Ollama decides by itself |
 | Other (OpenAI-compatible) | Enter what the server uses | Not available |
 
-The robot lives in plans. First it takes stock: it looks at its situation and the room, and settles on something it wants, in
-broad strokes. That appears in the thought bubble and stays pinned at the top of the panel. Then it reasons and acts through
-the tools below, turn by turn, until it calls `finish_plan`. After 8 turns it takes stock anyway, and may carry on with the
-same aim. If a step fails, the reason goes back to the model and it thinks again. The panel on the right logs every plan with
-its actions underneath; click a plan or an action to read the reasoning behind it. The log is also the robot's memory: when it outgrows the context length, the
-oldest part fades. **Reset room** in the settings empties the room and that memory, but keeps the old log on screen.
+The robot lives in short plans. First it takes stock: it looks at its situation and the room, and settles on one objective with
+one to five actions to reach it. The objective appears in the thought bubble, and the plan stays pinned at the top of the panel.
+Then it reasons and acts through the tools below. Once it has done as many actions as it listed, it takes stock and chooses its
+next objective, so bigger projects run over several plans. If an action fails, the reason goes back to the model and it thinks
+again; after three failed tries the plan is over. It can also end a plan early with `finish_plan`. The panel on the right logs
+every plan with its actions underneath; click a plan or an action to read the reasoning behind it.
 
-What the model is told is at the top of `holotank/mind.py`. Nothing there gives it a personality or a task.
+The log is also the robot's memory, so its plans, actions and everything it has read stay in its context. When that outgrows
+the context length, the oldest part fades. **Reset environment** in the settings clears the room, the log and the robot's
+memory, and leaves the settings as they are.
+
+**Reading:** using a book or bookcase opens one of the poems in `holotank/poems.json`. The whole poem goes into the robot's
+memory, and the thought it has about it appears in the bubble and the log. A bookcase gives a poem it hasn't read yet, until
+it has read them all. A book always holds the same poem. If the robot is sitting, it fetches the book and goes back to its seat to
+read. Nothing tells the robot that it should read, only that it can.
+
+**Painting:** a canvas starts blank. When the robot uses one, it walks up to it and is asked for a picture: an SVG drawing, a
+title and a sentence about what it shows. It gets three tries if the drawing has mistakes. Click `Painted "..."` in the log to
+see the picture. The robot remembers the title and the sentence. Using the canvas again paints over it.
+
+What the model is told is at the top of `holotank/mind.py`. It includes a list of everything it can make and what each thing is
+for, built from `holotank/catalogue.py`. Nothing there gives it a personality or a task.
 
 For LM Studio on another PC, turn on "Serve on Local Network" in its server settings.
 
@@ -49,19 +63,21 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `move(to=[3, -2], face="east")`, `move(face="south")` | Face a direction, wall, object or point |
 | `conjure_object(type="sofa", at="north wall")` | Make an object. Optional: `facing`, `color`, `size` |
 | `conjure_object(type="spotlight", at=[0, 4], target=[0, 2])` | A beam from the ceiling to the floor |
-| `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size` or a spotlight's `target` |
+| `conjure_object(type="picture_frame", at="north wall", picture="<svg ...>...</svg>", title="Stormy sea")` | A frame with a drawing or a pattern (`picture="damask"`). Without `picture` it gets a ready-made one |
+| `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size`, a spotlight's `target` or a frame's `picture` and `title` |
 | `remove_object(object="sofa_1")` | Make it disappear |
-| `use_object(object="sofa_1")` | Sit on a seat, or switch a light on or off |
+| `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint on a canvas |
 | `paint_surface(surface="north wall", color="cream")` | Plain paint |
 | `paint_surface(surface="floor", pattern="brick", colors=["red", "cream"])` | A pattern. `colors` is optional, background first |
 | `paint_surface(surface="north wall", art="<svg ...>...</svg>", at=[2, 1.5], size=[1, 1])` | A vector drawing |
 | `remove_paint(layer="window_1")`, `remove_paint(surface="north wall")` | Take off one layer, or strip back to the grid |
 | `wait(seconds=5)` | Do nothing for a while |
-| `reset()` | Empty the room |
+| `paint_canvas(object="canvas_1", picture="<svg ...>...</svg>", title="Stormy sea")` | By hand only: paint a canvas yourself |
+| `reset()` | Reset the environment: room, log and memory |
 | `test_block(at=[2, 2], size=[1, 1, 1])`, `clear_test_blocks()` | Testing only: temporary obstacles |
 
-**Types:** chair, armchair, sofa, stool, table, coffee_table, desk, shelf, floor_lamp, table_lamp, lantern, spotlight,
-rug, potted_plant, vase, picture_frame, clock.
+**Types:** chair, armchair, sofa, stool, table, coffee_table, desk, bookcase, book, floor_lamp, table_lamp, lantern,
+spotlight, rug, potted_plant, vase, picture_frame, clock, canvas.
 
 **Places for `at`:** `[x, y]`, `"north wall"`, `"north-east corner"`, `"centre"`, `"on table_1"`, `"under table_1"`,
 `"above sofa_1"`, and `"left of"`, `"right of"`, `"in front of"`, `"behind"` or `"next to"` an object. Left and right are

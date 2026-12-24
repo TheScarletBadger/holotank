@@ -14,5 +14,5 @@ def run(world, text):
             assert max(abs(world.x), abs(world.y)) <= LIMIT + 1e-6
             for item in world.solids:
                 assert not item.contains(world.x, world.y, RADIUS - 0.03), f"walked into {item.id}"
-    assert world.gesture is None
+    assert world.gesture is None or world.awaiting()      # it holds a book or brush while the model thinks
     return finish()

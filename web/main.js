@@ -73,7 +73,9 @@ function connect() {
       return bubble.show(message);
     }
     robot.setPose(message.robot);
+    objects.held = message.robot.gesture?.object;
     if (message.type === 'state') {
+      if (message.pictures) objects.pictures = message.pictures;
       objects.sync(message.objects, restored);
       if (message.paint) room.setPaint(message.paint, restored);
       restored = true;

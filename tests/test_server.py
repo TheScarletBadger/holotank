@@ -4,6 +4,7 @@ import json
 from aiohttp.test_utils import TestClient, TestServer
 
 import server
+from holotank import tools
 
 
 def with_server(save, steps):
@@ -68,3 +69,17 @@ def test_paint_is_sent_only_when_it_changes(tmp_path):
 
     with_server(save, steps)
     assert [p["surface"] for p in with_server(save, restarted)] == ["floor"]
+
+
+def test_a_painting_is_sent_and_is_the_last_action(tmp_path, monkeypatch):
+    monkeypatch.setattr(tools, "PAINT_TIME", 0.1)
+    svg = "<svg viewBox='0 0 4 3'><rect width='4' height='3' fill='teal'/></svg>"
+
+    async def steps(client):
+        assert (await send(client, 'conjure_object(type="canvas", at=[0, 1.5])'))["ok"]
+        done = await send(client, f'paint_canvas(object="canvas_1", picture="{svg}", title="Calm")')
+        assert done["message"] == 'Painted "Calm" on canvas_1.' and "canvas" not in done
+        return await (await client.get("/api/state")).json()
+    state = with_server(tmp_path / "room.json", steps)
+    assert 'LAST ACTION use_object: Painted "Calm" on canvas_1.' in state["map"]
+    assert "<rect" in state["pictures"][state["objects"][0]["picture"]["key"]]

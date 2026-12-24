@@ -131,7 +131,7 @@ OUTSIDE = re.compile(r"url\(\s*['\"]?\s*(?!['\"]?\s*#)|javascript:|expression\(|
 def clean_svg(text):
     """Check a drawing and strip it to plain shapes. Returns (svg, height / width, names of what was left out)."""
     if not isinstance(text, str) or "<svg" not in text:
-        raise ToolError('art must be an SVG drawing, such as <svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="red"/></svg>.')
+        raise ToolError('The drawing must be an SVG, such as <svg viewBox="0 0 100 100"><circle cx="50" cy="50" r="40" fill="red"/></svg>.')
     if len(text) > MAX_ART:
         raise ToolError(f"The drawing is too long: {len(text)} characters, and the most is {MAX_ART}. Use fewer shapes.")
     text = text[text.index("<svg"):]
@@ -200,6 +200,9 @@ def _clean(element, left_out, depth=0):
         if plain in ("fill", "stroke", "stop-color", "color"):
             value = OWN_COLORS.get(value.strip().lower().replace("_", " "), value)
         clean.set(plain, value)
+    if tag == "rect":       # without these it would be invisible, and models forget them
+        for side in ("width", "height"):
+            clean.set(side, clean.get(side, "100%"))
     for child in element:
         child = _clean(child, left_out, depth + 1)
         if child is not None:

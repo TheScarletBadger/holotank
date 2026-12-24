@@ -1,5 +1,6 @@
 import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { brushAt, drawLayer, PAINTING, rasterise, STROKES } from '/paint.js';
 import { HALF, HEIGHT, MAX_LAMPS, MAX_SPOTS } from '/room.js';
 
 // Every object is modelled facing +z, standing on y = 0, to the width, depth and height the server gives.
@@ -104,6 +105,43 @@ function sofa(k, o) {
   }
 }
 
+/** The front of a book: a gold border with the poem's title and author. */
+function titlePage(o) {
+  const canvas = document.createElement('canvas'), g = canvas.getContext('2d'), w = canvas.width = 256, h = canvas.height = Math.round(256 * o.d / o.w);
+  g.fillStyle = o.rgb;
+  g.fillRect(0, 0, w, h);
+  const { r, g: green, b } = new THREE.Color(o.rgb).convertLinearToSRGB(), ink = r * 0.3 + green * 0.6 + b * 0.1 > 0.6 ? '#4a3414' : '#e8c877';
+  g.strokeStyle = g.fillStyle = ink;
+  g.lineWidth = 4;
+  g.strokeRect(16, 16, w - 32, h - 32);
+  g.textAlign = 'center';
+  const cut = (o.poem ?? '').lastIndexOf(' by '), parts = [[o.poem?.slice(0, cut) ?? '', 30, 0.3], [o.poem?.slice(cut + 4) ?? '', 20, 0.82]];
+  for (const [text, size, at] of parts) {
+    g.font = `${size}px Georgia, serif`;
+    const lines = [''];
+    for (const word of text.split(' ')) {
+      const longer = `${lines.at(-1)} ${word}`.trim();
+      if (g.measureText(longer).width > w - 56 && lines.at(-1)) lines.push(word);
+      else lines[lines.length - 1] = longer;
+    }
+    if (lines.length > 4) lines.splice(4, Infinity, '...');
+    lines.forEach((line, i) => g.fillText(line, w / 2, h * at + i * size * 1.2, w - 48));
+  }
+  return canvas;
+}
+
+/** Put a drawing or pattern on a frame's picture. It takes a moment, as the browser has to read the SVG. */
+async function fillFrame(map, o) {
+  const canvas = map.image, g = canvas.getContext('2d'), { width: w, height: h } = canvas;
+  try {
+    if (o.picture.kind === 'pattern') await drawLayer(g, { ...o.picture, x: 0, y: 0, w: o.w, h: o.h }, w / o.w);
+    else g.drawImage(await rasterise(o.picture.art, w, h, 'xMidYMid meet'), 0, 0, w, h);
+    map.needsUpdate = true;
+  } catch (error) {
+    console.warn(`Could not draw the picture in ${o.id}`, error);
+  }
+}
+
 const BUILD = {
   block(k, o) { k.add(new THREE.BoxGeometry(o.w, o.h, o.d), k.mat('#5b6b82', 0.7), 0, o.h / 2); },
   sofa, armchair: sofa,
@@ -153,7 +191,74 @@ const BUILD = {
     k.legs(o.w / 2 - 0.1, o.d / 2 - 0.1, o.h - 0.036, 0.04, 0.025, wood);
   },
 
-  shelf(k, o) {
+  /** An easel with a canvas, which the robot fills stroke by stroke. holotank/tools.py knows where the canvas is. */
+  canvas(k, o) {
+    const wood = k.mat(o.rgb, 0.6), dark = k.mat(new THREE.Color(o.rgb).multiplyScalar(0.6), 0.6);
+    const w = Math.min(o.w * 0.92, o.h * 2 / 3), h = w * 0.75, low = o.h * 0.37;
+    const zTop = -o.d * 0.07, zFoot = o.d * 0.36, slope = (zFoot - zTop) / o.h, front = y => zFoot - slope * y;
+    for (const s of [-1, 1]) k.rod(V(s * o.w * 0.45, 0, zFoot), V(s * 0.05, o.h, zTop), 0.02, 0.016, wood);
+    k.rod(V(0, 0, -o.d * 0.47), V(0, o.h * 0.94, zTop - 0.02), 0.02, 0.016, wood);
+    k.rod(V(0, low - 0.1, front(low - 0.1)), V(0, o.h, zTop), 0.016, 0.016, wood);
+    const cross = o.w * 0.45 - (o.w * 0.45 - 0.05) * (low - 0.06) / o.h;
+    k.box(cross * 2, 0.03, 0.025, 0.008, dark, 0, low - 0.06, front(low - 0.06));
+    const board = new THREE.Group();        // leans back with the legs
+    board.position.set(0, low, front(low) + 0.03);
+    board.rotation.x = -Math.atan(slope);
+    k.group.add(board);
+    board.add(k.box(w * 0.8, 0.03, 0.09, 0.008, dark, 0, -0.016, 0.012), k.box(w, h, 0.028, 0.004, k.mat('#efe8d8', 0.95), 0, h / 2, 0));
+    board.add(k.box(0.07, 0.05, 0.05, 0.01, dark, 0, h + 0.022, 0));
+
+    const W = 1024, H = 768, page = Object.assign(document.createElement('canvas'), { width: W, height: H }), g = page.getContext('2d');
+    const blank = '#fbf8f0';
+    g.fillStyle = blank;
+    g.fillRect(0, 0, W, H);
+    const map = new THREE.CanvasTexture(page);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 8;
+    board.add(k.add(new THREE.PlaneGeometry(w - 0.006, h - 0.006), k.mat('#ffffff', 0.9, { map }), 0, h / 2, 0.0146));
+
+    let shown = null, fresh = null, began = 0;
+    k.show = async o => {
+      const key = o.picture?.key ?? '', first = shown === null;
+      if (key === shown) return;
+      shown = key;
+      began = performance.now();      // by the clock, to keep up with the robot however slowly the page draws
+      const next = Object.assign(document.createElement('canvas'), { width: W, height: H }), n = next.getContext('2d');
+      n.fillStyle = blank;
+      n.fillRect(0, 0, W, H);
+      try {
+        if (key) n.drawImage(await rasterise(o.picture.art, W, H, 'xMidYMid meet'), 0, 0, W, H);
+      } catch (error) {
+        console.warn(`Could not draw the picture on ${o.id}`, error);
+      }
+      if (shown !== key) return;      // it has changed again in the meantime
+      fresh = next;
+      if (first) finish();
+    };
+    const finish = () => {
+      g.drawImage(fresh, 0, 0);
+      fresh = null;
+      map.needsUpdate = true;
+    };
+    k.tick = () => {
+      if (!fresh) return;
+      const part = (performance.now() - began) / 1000 / PAINTING;
+      if (part >= 1) return finish();
+      const { row, along } = brushAt(part), band = H / STROKES;
+      g.save();
+      g.beginPath();
+      for (let i = 0; i <= row; i++) {
+        const long = i < row ? W + band * 2 : W * along + band;
+        g.roundRect(i % 2 ? W + band - long : -band, i * band - 4, long, band + 8, band / 2);
+      }
+      g.clip();
+      g.drawImage(fresh, 0, 0);
+      g.restore();
+      map.needsUpdate = true;
+    };
+  },
+
+  bookcase(k, o) {
     const wood = k.mat(o.rgb, 0.75), dark = k.mat(new THREE.Color(o.rgb).multiplyScalar(0.5), 0.7), t = 0.028, random = randomFor(o.id);
     const foot = 0.09, levels = Math.max(2, Math.round((o.h - foot) / 0.37)), step = (o.h - foot - t) / levels, inner = o.w - 2 * t;
     for (const s of [-1, 1]) k.box(t, o.h - foot, o.d, 0.008, wood, s * (o.w / 2 - t / 2), foot + (o.h - foot) / 2, 0);
@@ -236,6 +341,17 @@ const BUILD = {
     }
   },
 
+  book(k, o) {
+    const cover = k.mat(o.rgb, 0.6), t = o.h * 0.13;
+    k.box(o.w - 0.012, o.h - 2 * t, o.d - 0.016, 0.003, k.mat('#efe4cb', 0.95), 0.002, o.h / 2, 0);
+    for (const y of [t / 2, o.h - t / 2]) k.box(o.w, t, o.d, 0.003, cover, 0, y, 0);
+    k.box(t, o.h, o.d, 0.003, cover, -o.w / 2 + t / 2, o.h / 2, 0);
+    const map = new THREE.CanvasTexture(titlePage(o));
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 8;
+    k.add(new THREE.PlaneGeometry(o.w * 0.96, o.d * 0.96).rotateX(-Math.PI / 2), k.mat('#ffffff', 0.6, { map }), 0, o.h + 0.0008, 0);
+  },
+
   vase(k, o) {
     const r = Math.min(o.w, o.d) / 2, h = o.h * 0.58, random = randomFor(o.id);
     k.add(lathe([[0, 0], [r * 0.55, 0], [r * 0.96, h * 0.34], [r * 0.8, h * 0.62], [r * 0.34, h * 0.86], [r * 0.46, h], [r * 0.36, h * 0.98], [r * 0.26, h * 0.86], [0, h * 0.8]]), k.mat(o.rgb, 0.22));
@@ -256,6 +372,7 @@ const BUILD = {
     const map = new THREE.CanvasTexture(artwork(o));
     map.colorSpace = THREE.SRGBColorSpace;
     map.anisotropy = 8;
+    if (o.picture?.kind === 'art' || o.picture?.kind === 'pattern') fillFrame(map, o);
     k.add(new THREE.BoxGeometry(o.w - t, o.h - t, o.d * 0.5), k.mat('#ffffff', 0.85, { map }), 0, o.h / 2, -o.d * 0.2);
   },
 
@@ -286,13 +403,15 @@ const BUILD = {
 /** A small mid-century print for picture frames. */
 function artwork(o) {
   const random = randomFor(o.id), c = document.createElement('canvas');
-  c.width = 512;
-  c.height = Math.max(64, Math.round(512 * o.h / o.w));
+  c.width = o.picture?.kind === 'art' ? 1024 : 512;
+  c.height = Math.max(64, Math.round(c.width * o.h / o.w));
   const g = c.getContext('2d'), W = c.width, H = c.height, pick = list => list[Math.floor(random() * list.length)];
   const colours = ['#d9412f', '#1f938c', '#d9a21b', '#22386b', '#ff6b57', '#79bdf0'];
   g.fillStyle = CREAM;
   g.fillRect(0, 0, W, H);
-  if (random() < 0.5) {
+  const sunny = random() < 0.5, kind = o.picture?.kind ?? (sunny ? 'sunburst' : 'shapes');
+  if (kind === 'art' || kind === 'pattern') return c;      // drawn by fillFrame
+  if (kind === 'sunburst') {
     const x = W * (0.35 + random() * 0.3), y = H * 0.45;
     g.fillStyle = '#d9a21b';
     for (let i = 0; i < 28; i++) {
@@ -366,6 +485,7 @@ class Thing extends THREE.Group {
     this.o = o;
     this.goal = V(o.x, o.z, -o.y);
     this.turn = turnFor(o.heading);
+    this.kit.show?.(o);
   }
 
   settle() {
@@ -505,6 +625,7 @@ export class Objects extends THREE.Group {
     super();
     this.room = room;
     this.things = new Map();
+    this.pictures = {};       // drawings by key, for picture frames and canvases
     this.going = [];
     // A fixed set of lights that are moved to where they're needed: adding real ones would stall the picture.
     this.lamps = Array.from({ length: MAX_LAMPS }, () => new THREE.PointLight(0xffffff, 0, 7, 2));
@@ -527,7 +648,8 @@ export class Objects extends THREE.Group {
       } else thing.dispose();
     }
     for (const o of list) {
-      const old = this.things.get(o.id), look = [o.kind, o.w, o.d, o.h, o.rgb].join();
+      const old = this.things.get(o.id), look = JSON.stringify([o.kind, o.w, o.d, o.h, o.rgb, o.kind !== 'canvas' && o.picture]);
+      if (o.picture?.kind === 'art') o.picture.art = this.pictures[o.picture.key];
       if (old && (o.kind === 'spotlight' || old.look === look)) {
         old.set(o);
         continue;
@@ -547,7 +669,10 @@ export class Objects extends THREE.Group {
   }
 
   update(dt) {
-    for (const thing of this.things.values()) thing.update(dt);
+    for (const [id, thing] of this.things) {
+      thing.update(dt);
+      thing.visible = id !== this.held;       // the robot is holding it
+    }
     for (const thing of this.going) thing.update(dt);
     this.going = this.going.filter(thing => !thing.gone || thing.dispose());
     const all = [...this.things.values(), ...this.going], u = this.room.lights;

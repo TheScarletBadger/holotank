@@ -5,9 +5,11 @@ Headings are compass degrees: 0 = north, 90 = east. An object's heading is the w
 """
 import heapq
 import math
-from dataclasses import asdict, dataclass
+import zlib
+from dataclasses import asdict, dataclass, replace
 
-from .catalogue import COLORS, SPECS, label, spec_of
+from .catalogue import COLORS, READY_MADE, SPECS, label, spec_of
+from .poems import POEMS, pick
 
 HALF = 5.0
 HEIGHT = 4.0
@@ -50,6 +52,10 @@ class Item:
     lit: bool = False
     tx: float = 0.0           # spotlights only: where the beam lands
     ty: float = 0.0
+    poem: str | None = None   # books only: the poem inside, as "title by author"
+    picture: str | None = None    # a drawing as SVG, or in picture frames also a ready-made picture or a pattern's name
+    title: str | None = None
+    about: str | None = None      # canvases only: what the robot says it painted
 
     @property
     def spec(self):
@@ -59,6 +65,11 @@ class Item:
     def solid(self):
         """Does the robot have to walk around it?"""
         return not (self.spec.flat or self.on or self.wall or self.kind == "spotlight")
+
+    @property
+    def drawn(self):
+        """Does it show a drawing of the robot's own?"""
+        return bool(self.picture) and self.picture.startswith("<svg")
 
     @property
     def pos(self):
@@ -179,7 +190,10 @@ class World:
         self.sitting = None        # id of the seat the robot is on
         self.stand = (0.0, 0.0)    # where it will stand up to
         self.sit = 0.0             # 0 standing, 1 seated
-        self.gesture = None        # {"kind", "at": [x, y, z]} while the arm is raised
+        self.gesture = None        # {"kind", "at": [x, y, z]} while the arm is raised or it holds a book or a brush
+        self.reading = None        # the poem in its hands
+        self.painting = None       # id of the canvas it stands at, brush in hand
+        self.read = []             # every poem read so far, the latest last
         self.queue = []            # phases of the current action, see step()
         self.items = {}
         self.counts = {}
@@ -201,6 +215,19 @@ class World:
         """Where the next walk starts: its feet, or the spot it stands up to."""
         return self.stand if self.sitting else self.pos
 
+    def open_book(self, poem, gesture):
+        self.reading, self.gesture = poem, gesture
+        self.read = [p for p in self.read if p != poem] + [poem]
+
+    def put_down(self):
+        """Let go of a book or brush."""
+        if self.reading or self.painting:
+            self.reading = self.painting = self.gesture = None
+
+    def awaiting(self):
+        """What the model has to see to before the robot is done: thinking about a poem, or something to paint."""
+        return {"poem": POEMS[self.reading]} if self.reading else {"canvas": self.painting} if self.painting else {}
+
     # ---- objects -----------------------------------------------------------
 
     def new_id(self, kind):
@@ -209,6 +236,9 @@ class World:
 
     def put(self, *items):
         for item in items:
+            old = self.items.get(item.id)
+            if item.drawn and (not old or old.picture != item.picture):
+                self.paint_version += 1     # so the drawing is sent out
             self.items[item.id] = item
         self.changed()
 
@@ -418,6 +448,18 @@ class World:
     def name(self, item):
         return "test block" if item.kind == "block" else f"{item.color} {label(item.kind)}"
 
+    def contents(self, item):
+        """What a book, picture frame or canvas has in it, ready to follow its name, or nothing."""
+        if item.poem:
+            return f" containing {item.poem}"
+        if item.spec.paints:
+            title = f' "{item.title}"' if item.title else ""
+            return f" showing your painting{title}{f' ({item.about})' if item.about else ''}" if item.picture else ", blank"
+        if not item.picture:
+            return ""
+        what = "a drawing" if item.drawn else READY_MADE.get(item.picture) or f"a {item.picture.replace('_', ' ')} pattern"
+        return f" showing {what}" + (f' called "{item.title}"' if item.title else "")
+
     def where(self, item):
         """Short description of where something is."""
         if item.kind == "spotlight":
@@ -427,21 +469,25 @@ class World:
         text = f"on {item.on} at {point(item.pos)}" if item.on else f"at {point(item.pos)}"
         return text + (f", facing {facing(item.heading)}" if item.spec.front else "")
 
-    def describe_item(self, item):
+    def outline(self, item):
+        """What something is, its size and where it is."""
         spec = item.spec
         if item.kind == "spotlight":
             text = f"{self.name(item)}, {self.where(item)}, {fmt(item.w)} m wide"
         elif item.wall:
-            text = f"{self.name(item)}, {fmt(item.w)} m wide, {fmt(item.h)} m high, {self.where(item)}"
+            text = f"{self.name(item)}{self.contents(item)}, {fmt(item.w)} m wide, {fmt(item.h)} m high, {self.where(item)}"
         elif spec.flat:
             text = f"{self.name(item)}, {fmt(item.w)} x {fmt(item.d)} m, flat on the floor {self.where(item)}"
+        elif item.poem:
+            text = f"{self.name(item)}, containing {item.poem}, {self.where(item)}"
         elif item.on:
             text = f"{self.name(item)}, {fmt(item.h)} m high, {self.where(item)}"
         else:
-            text = f"{self.name(item)}, {fmt(item.w)} x {fmt(item.d)} m, {fmt(item.h)} m high, {self.where(item)}"
-        if spec.light:
-            text += f", switched {'on' if item.lit else 'off'}"
-        text += "."
+            text = f"{self.name(item)}{self.contents(item)}, {fmt(item.w)} x {fmt(item.d)} m, {fmt(item.h)} m high, {self.where(item)}"
+        return text + (f", switched {'on' if item.lit else 'off'}" if spec.light else "")
+
+    def describe_item(self, item):
+        text = self.outline(item) + "."
         if item.solid:
             if self.sitting != item.id:
                 side = eight_way(RELATIVE, angle_diff(bearing(self.pos, item.pos), self.heading) % 360)
@@ -479,8 +525,17 @@ class World:
         else:
             lines.append("OBJECTS")
             lines += [self.describe_item(i) for i in self.items.values()]
+            uses = {}
+            for item in self.items.values():
+                uses.setdefault(item.spec.use, []).append(item.id)
+            uses.pop(None, None)
+            if uses:
+                lines.append("CAN BE USED " + "; ".join(f"{', '.join(ids)} ({use})" for use, ids in uses.items()) + ".")
             w, d, centre = self.largest_clear_area()
             lines.append(f"FREE SPACE largest clear area: {fmt(w)} x {fmt(d)} m, centred at {point(centre)}.")
+        if self.read:
+            older = len(self.read) - 40
+            lines.append(f"READ SO FAR {f'{older} others; ' if older > 0 else ''}{'; '.join(self.read[-40:])}.")
         lines.append(f"LAST ACTION {self.last_action}")
         if not lines[-1].endswith("."):
             lines[-1] += "."
@@ -495,10 +550,13 @@ class World:
 
     def snapshot(self, paint=True):
         """Everything the browser shows. Drawings can be long, so paint is left out when it hasn't changed."""
-        objects = [asdict(i) | {"rgb": COLORS.get(i.color, i.color), "seat": seat_height(i), "light": i.spec.light}
+        objects = [asdict(i) | {"rgb": COLORS.get(i.color, i.color), "seat": seat_height(i), "light": i.spec.light, "picture": shown(i)}
                    for i in self.items.values()]
         state = {"type": "state", "robot": self.pose(), "map": self.describe(), "objects": objects}
-        return state | {"paint": [layer.picture() for layer in self.paint.values()]} if paint else state
+        if paint:
+            state["paint"] = [layer.picture() for layer in self.paint.values()]
+            state["pictures"] = {shown(i)["key"]: i.picture for i in self.items.values() if i.drawn}
+        return state
 
     # ---- saving --------------------------------------------------------------
 
@@ -507,14 +565,18 @@ class World:
                 "paint": [asdict(layer) for layer in self.paint.values()],
                 "robot": {"x": self.x, "y": self.y, "heading": self.heading, "sitting": self.sitting,
                           "stand": list(self.stand)},
-                "last_action": self.last_action}
+                "read": self.read, "last_action": self.last_action}
 
     @classmethod
     def from_dict(cls, data):
         """Rebuild a saved room. Raises ValueError, KeyError or TypeError if the data makes no sense."""
         world = cls()
         for fields in data["items"]:
-            item = Item(**fields)
+            item = Item(**{**fields, "kind": {"shelf": "bookcase"}.get(fields["kind"], fields["kind"])})    # its name before books
+            if item.kind == "book" and item.poem not in POEMS:
+                item = replace(item, poem=pick([]))
+            if item.kind == "picture_frame" and not item.picture:
+                item = replace(item, picture=first_picture(item.id))
             if item.kind not in SPECS and item.kind != "block":
                 raise ValueError(f"unknown object {item.kind}")
             if not all(math.isfinite(v) for v in (item.x, item.y, item.z, item.w, item.d, item.h, item.heading, item.tx, item.ty)):
@@ -535,9 +597,31 @@ class World:
         world.stand = tuple(map(float, robot["stand"]))
         if robot["sitting"] in world.items:
             world.sitting, world.sit = robot["sitting"], 1.0
+        world.read = [p for p in data.get("read", []) if p in POEMS]
         world.last_action = str(data["last_action"])
         world.changed()
         return world
+
+
+def shown(item):
+    """How to draw what is in a picture frame. Drawings are only named here, because they can be long."""
+    if not item.picture:
+        return None
+    if item.drawn:
+        return {"kind": "art", "key": f"{zlib.crc32(item.picture.encode()):08x}"}
+    if item.picture in READY_MADE:
+        return {"kind": item.picture}
+    from .paint import PATTERNS
+    pattern = PATTERNS[item.picture]
+    return {"kind": "pattern", "pattern": item.picture, "colors": [COLORS[c] for c in pattern.colors], "repeat": round(pattern.repeat * 0.4, 3)}
+
+
+def first_picture(item_id):
+    """What a frame from before pictures could be chosen has always shown (see randomFor in web/objects.js)."""
+    seed = 7
+    for letter in item_id:
+        seed = (seed * 31 + ord(letter)) % 2 ** 32
+    return "sunburst" if (seed * 1664525 + 1013904223) % 2 ** 32 < 2 ** 31 else "shapes"
 
 
 def seat_height(item):

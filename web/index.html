@@ -38,7 +38,7 @@
     </form>
     <p class="hint">Try <code>move(to="north wall")</code>, <code>conjure_object(type="sofa", at="north wall")</code>,
       <code>use_object(object="sofa_1")</code>, <code>paint_surface(surface="north wall", pattern="damask")</code>
-      or <code>reset()</code> to empty the room.</p>
+      or <code>reset()</code> to reset the environment.</p>
   </details>
 </aside>
 <dialog id="settings" aria-labelledby="settings-title">
@@ -57,7 +57,7 @@
       <input name="temperature" type="range" min="0" max="2" step="0.05"><small>Higher makes its choices more varied and less predictable.</small></label>
     <p id="settings-message" role="status"></p>
     <div class="buttons"><button>Apply</button><button type="button" id="close-settings" class="quiet-button">Cancel</button></div>
-    <div class="danger"><button type="button" id="reset" class="quiet-button">Reset room</button><small id="reset-hint"></small></div>
+    <div class="danger"><button type="button" id="reset" class="quiet-button">Reset environment</button><small id="reset-hint"></small></div>
   </form>
 </dialog>
 <script>
