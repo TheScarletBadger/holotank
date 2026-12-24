@@ -76,6 +76,8 @@ function connect() {
     objects.held = message.robot.gesture?.object;
     if (message.type === 'state') {
       if (message.pictures) objects.pictures = message.pictures;
+      if (message.forms) objects.forms = message.forms;
+      objects.seconds = message.robot.gesture?.seconds ?? 4;
       objects.sync(message.objects, restored);
       if (message.paint) room.setPaint(message.paint, restored);
       restored = true;

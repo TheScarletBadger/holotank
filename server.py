@@ -96,12 +96,12 @@ class Session:
                 world.begin([])
                 world.gesture = None
                 ok, message = False, "Error: something went wrong inside the tool. The details are in the server window."
-            if name in tools.TOOLS or name == "paint_canvas" or not ok:
-                world.last_action = f"{'use_object' if name == 'paint_canvas' else name}: {message}"
+            if name in tools.TOOLS or name in tools.FOLLOW_UPS or not ok:
+                world.last_action = f"{tools.FOLLOW_UPS.get(name, name)}: {message}"
             log.info("  %s", message)
             self.save()
             await self.broadcast(self.picture())
-            return {"ok": ok, "message": message, "map": world.describe()} | (world.awaiting() if name == "use_object" else {})
+            return {"ok": ok, "message": message, "map": world.describe()} | (world.awaiting() if ok and name in tools.TOOLS else {})
 
     async def put_down(self):
         self.world.put_down()

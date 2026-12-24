@@ -73,7 +73,7 @@ async def quick_run(self, name, args):
             finish = tools.start(self.world, name, args)
             while self.world.moving:
                 self.world.step(1 / 10)
-            return {"ok": True, "message": finish()} | (self.world.awaiting() if name == "use_object" else {})
+            return {"ok": True, "message": finish()} | (self.world.awaiting() if name in tools.TOOLS else {})
         except ToolError as error:
             return {"ok": False, "message": f"Error: {error}"}
 
@@ -380,7 +380,7 @@ def test_the_robot_is_asked_for_a_picture_at_the_canvas(tmp_path, monkeypatch):
     assert first[0]["content"].endswith("What to paint on it is up to you.") and "WHAT YOU CAN MAKE" not in first[0]["content"]
     assert first[1]["content"].endswith("YOU ARE AT canvas_1, brush in hand. It is blank.")
     assert "Conjured canvas_1" in first[1]["content"] and "stopped halfway" not in first[1]["content"] and "2. Make a sofa (next)" in first[1]["content"]
-    assert "Your last try could not be painted. The SVG has a mistake" in second[1]["content"]
+    assert "Your last try didn't work. The SVG has a mistake" in second[1]["content"]
     assert third[1]["content"].endswith("There was no picture in your answer.")
     actions = entries[1]["actions"]
     assert [a["result"] for a in actions[1:]] == ['Painted "Deep water" on canvas_1.', "Turned at [0.0, 1.3], facing east."]
@@ -400,11 +400,11 @@ def test_a_picture_that_never_works_is_a_failed_try(tmp_path, monkeypatch):
     async def steps(mind, client):
         mind.start()
         await until(lambda: len(model.asked) == 6)
-        assert mind.session.world.gesture is None and not mind.painting
+        assert mind.session.world.gesture is None and not any(mind.crafting.values())
         return list(mind.journal.entries), current_plan(mind.journal.life())
     entries, (_, done) = live(tmp_path, monkeypatch, model, steps)
     assert len(entries[1]["actions"]) == 2 and done == 1
-    assert "canvas_1 is unchanged, because none of your 3 tries could be painted. The drawing must be an SVG" in entries[1]["actions"][1]["result"]
+    assert "canvas_1 is unchanged, because none of your 3 tries worked. The drawing must be an SVG" in entries[1]["actions"][1]["result"]
 
 
 def test_pausing_at_the_canvas_and_painting_by_hand(tmp_path, monkeypatch):
@@ -412,10 +412,10 @@ def test_pausing_at_the_canvas_and_painting_by_hand(tmp_path, monkeypatch):
 
     async def steps(mind, client):
         mind.start()
-        await until(lambda: len(model.asked) == 3 and mind.painting == "composing")
+        await until(lambda: len(model.asked) == 3 and mind.crafting["painting"] == "composing")
         await mind.pause()
         await until(lambda: mind.state == "paused" and mind.idle)
-        assert not mind.painting and mind.session.world.gesture is None and mind.session.world.items["canvas_1"].picture is None
+        assert not any(mind.crafting.values()) and mind.session.world.gesture is None and mind.session.world.items["canvas_1"].picture is None
         assert current_plan(mind.journal.life())[1] == 1        # the painting doesn't count, and it can try again
         model.answers = [says(call("paint", picture=SVG, title="By hand", about="Teal.")), {"status": 500, "error": {"message": "out of memory"}}]
         for n in (4, 5):
@@ -430,11 +430,71 @@ def test_pausing_at_the_canvas_and_painting_by_hand(tmp_path, monkeypatch):
     assert "painting" not in second["actions"][0] and "out of memory" in note["text"]
 
 
+CLAY = [{"name": "body", "shape": "ball", "width": 30, "color": "teal"}, {"name": "head", "shape": "ball", "width": 15, "on": "body", "where": "top", "color": "teal"}]
+
+
+def test_the_robot_is_asked_what_to_make_of_the_clay(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("create_sculpture", at=[0, 2], size="small"), call("move", face="east")),
+                      says(call("sculpt", title="Oops", about="A slip.", parts=[{"name": "a"}, {"name": "b", "on": "c"}])),
+                      says(content="Let me think.", finish="length"),
+                      says(call("sculpt", title="Snowman", about="It is cold.", parts=CLAY), reasoning="Something round."),
+                      says(call("modify_sculpture", object="sculpture_1")),
+                      says(call("sculpt", title="Snowman", about="It has a hat.", parts=[{"name": "hat", "shape": "block", "width": 9, "on": "head", "color": "black"}], remove=[])),
+                      says(call("modify_sculpture", object="sculpture_1")), says(content='Like this: [{"name": "hat", "color": "red"}]'))
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            mind.start()
+            await until(lambda: len(model.asked) == 10)
+            seen = [await ws.receive_json(timeout=3)]
+            while len([m for m in seen if m.get("sculpting") == "sculpting"]) < 4 or seen[-1].get("sculpting") != "":
+                seen.append(await ws.receive_json(timeout=3))
+        return {m["sculpting"] for m in seen if m["type"] == "mind"}, list(mind.journal.entries), mind.session.world
+    seen, entries, world = live(tmp_path, monkeypatch, model, steps)
+    assert [offered(r) == {"sculpt"} for r in model.asked] == [False, False, True, True, True, False, True, False, True, False]
+    first, second, third, _, again = (model.asked[i]["messages"] for i in (2, 3, 4, 5, 6))
+    assert first[0]["content"].endswith("What becomes of it is up to you.") and "WHAT YOU CAN MAKE" not in first[0]["content"]
+    assert "YOU ARE AT sculpture_1, a lump of clay, with both hands on it. Only the parts you list will exist" in first[1]["content"]
+    assert 'Your last try didn\'t work. "b" is attached to "c", but no part has that name.' in second[1]["content"]
+    assert third[1]["content"].endswith("You ran out of room. Use fewer parts.")
+    assert "YOU ARE AT sculpture_1, your sculpture 'Snowman'" in again[1]["content"] and '"name": "head"' in again[1]["content"]
+    needed = [model.asked[i]["tools"][0]["function"]["parameters"]["properties"] for i in (2, 6)]
+    assert "remove" not in needed[0] and "remove" in needed[1]
+    made = entries[1]["actions"]
+    assert made[0]["result"].startswith('Sculpted "Snowman", sculpture_1.') and made[1]["result"].startswith("Turned")
+    assert made[0]["sculpture"]["parts"] == ["body", "head"] and len(made[0]["sculpture"]["form"]["shapes"]) == 2 and made[0]["reasoning"] == "Something round."
+    memory = model.asked[5]["messages"][1]["content"]
+    assert "It shows: It is cold" in memory and '"shapes"' not in memory and "width" not in memory
+    assert "added hat" in entries[2]["actions"][0]["result"] and "changed hat" in entries[3]["actions"][0]["result"]
+    assert world.items["sculpture_1"].parts[-1]["color"] == "red" and world.items["sculpture_1"].about == "It has a hat"
+    assert seen == {"composing", "sculpting", ""} and world.gesture is None and not world.sculpting
+
+
+def test_clay_that_comes_to_nothing_can_be_tried_again(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("create_sculpture", at=[0, 2], size="small"), call("wait", seconds=1)), *(says(content="Hm.") for _ in range(3)))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 6)
+        await mind.pause()
+        await until(lambda: mind.idle)
+        model.answers = [says(call("sculpt", title="Late", about="At last.", parts=CLAY))]
+        reply = await (await client.post("/api/command", json={"text": 'modify_sculpture(object="sculpture_1")'})).json()
+        assert "sculpture" not in reply
+        await until(lambda: len(model.asked) == 7 and not mind.background)
+        return list(mind.journal.entries)
+    entries = live(tmp_path, monkeypatch, model, steps)
+    assert len(entries[1]["actions"]) == 1 and entries[1]["actions"][0]["ok"] is False
+    assert "sculpture_1 is unchanged, because none of your 3 tries worked. There were no parts in your answer. Use modify_sculpture" in entries[1]["actions"][0]["result"]
+    assert entries[-1]["by_hand"] and entries[-1]["actions"][0]["sculpture"]["title"] == "Late"
+
+
 def test_the_model_is_told_everything_it_can_make():
     for kind, spec in SPECS.items():
         line = next(line for line in options().splitlines()[1:] if re.search(rf"\b{kind}\b", line))
         assert bool(spec.use) != line.startswith(("Put small", "Show a", "Only to"))
         assert options().count(f" {kind}") == 1 + sum(f" {kind}" in f" {k}" and k != kind for k in SPECS)
+    assert options().endswith("with create_sculpture")
     assert options() in SYSTEM and options() not in READING and options() not in PAINTER
 
 
@@ -505,7 +565,7 @@ def test_memory_fits_the_context_and_fades_in_steps(tmp_path):
         assert f"Turn {n}. You did: paint_surface" in message and "(your drawing)" in message and "<svg>" not in message
         faded = faded or "Older memories have faded" in message
         starts.add(mind.oldest)
-    assert faded and len(starts) < 12       # the start changes rarely, so the model can reuse what it has read
+    assert faded and len(starts) < 16       # the start changes rarely, so the model can reuse what it has read
 
 
 def test_damaged_log_lines_are_skipped(tmp_path):

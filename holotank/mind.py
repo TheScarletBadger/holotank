@@ -11,6 +11,7 @@ import aiohttp
 from .catalogue import SPECS
 from .connections import CONNECTIONS, ConnectionProblem
 from .paint import PATTERNS, SURFACES
+from .sculpt import MAX_PARTS, SHAPES, build
 from .settings import Settings
 from .tools import TOOLS
 
@@ -33,13 +34,14 @@ def options():
         found = [kind for kind, spec in left.items() if fits(spec)]
         groups.append(f"{use}: {', '.join(k + notes.get(k, '') for k in found)}" + (" (made already switched on)" if use.startswith("Switch") else ""))
         left = {k: s for k, s in left.items() if k not in found}
+    groups.append("Shape yourself: sculptures of anything, out of clay, with create_sculpture")
     return "WHAT YOU CAN MAKE, AND WHAT IT IS FOR\n" + "\n".join(groups)
 
 
 SYSTEM = BODY + f"""
 
-Your body can walk, sit, read, switch lights on and off, make, change and remove objects, paint pictures on a canvas, and paint \
-the walls, floor and ceiling with colours, patterns or your own drawings. What you sense of the room is complete: nothing is hidden.
+Your body can walk, sit, read, switch lights on and off, make, change and remove objects, sculpt, paint pictures on a canvas, \
+and paint the walls, floor and ceiling with colours, patterns or your own drawings. What you sense of the room is complete: nothing is hidden.
 
 {options()}
 
@@ -58,8 +60,13 @@ PAINTER = BODY + """
 
 You are standing at a canvas with a brush in your hand. What to paint on it is up to you."""
 
+# Used while it has its hands on a sculpture.
+SCULPTOR = BODY + """
+
+You are standing at a piece of clay with both hands on it. What becomes of it is up to you."""
+
 MAX_STEPS = 5             # actions in one plan. The system text and the tools below say "five" too
-PAINT_TRIES = 3           # at a drawing with mistakes in it
+CRAFT_TRIES = 3           # at a drawing or sculpture with mistakes in it
 MAX_FAILURES = 3          # tries that come to nothing before a plan is given up
 LINGER = 3                # seconds a book stays open after the thought about it
 SHOWN = 300               # log entries sent to a browser when it opens
@@ -104,6 +111,11 @@ ABILITIES = {
     "remove_object": ("Make an object disappear.", {"object": ITEM}, ("object",)),
     "use_object": ("Walk to an object and use it: sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint a picture on a "
                    "canvas. For a canvas you are then asked for the picture.", {"object": ITEM}, ("object",)),
+    "create_sculpture": ("Walk to a spot and sculpt something of your own there, out of clay. You are then asked for the parts it is made of.",
+                         {"at": WHERE, "size": words("How big: small is about 0.4 m high and can stand on a table, medium 1 m, large 1.8 m",
+                                                     ("small", "medium", "large")), "facing": FACING}, ("at", "size")),
+    "modify_sculpture": ("Walk to a sculpture you made and add, change or take away parts. You are then asked what to change.",
+                         {"object": words('The sculpture\'s id, such as "sculpture_1"')}, ("object",)),
     "paint_surface": (
         "Paint a wall, the floor or the ceiling. Give one of color, pattern or art. Leave out at and size to cover the whole surface. "
         "Layers stack, so a drawing can go on top of a background.",
@@ -132,8 +144,8 @@ PLANNING = [schema("make_plan", "Take stock of your situation and the room, then
                        "something bigger can carry on in your next plan. It appears in a thought bubble beside your head"),
     "actions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_STEPS, "description":
                 "One to five actions, in the order you will do them, each in a few plain words. One action is one thing your body does: "
-                "walk somewhere, make, change or remove one object, use one, paint or strip one surface, or wait. Using "
-                "or painting something includes walking to it"}},
+                "walk somewhere, make, change or remove one object, use one, make or change one sculpture, paint or strip one surface, "
+                "or wait. Using, painting or sculpting something includes walking to it"}},
     ("assessment", "objective", "actions"))]
 ACTING = [schema(name, *ability) for name, ability in ABILITIES.items()] + [
     schema("finish_plan", "End your plan before all its actions are done, because you already have what you wanted or no longer want it. "
@@ -145,6 +157,44 @@ PAINTING = [schema("paint", "Paint your picture on the canvas.", {
     "picture": words("The whole picture as one complete SVG: <svg viewBox='0 0 400 300'>...</svg>. The canvas is 4 wide by 3 high"),
     "title": words("What the picture is called"),
     "about": words("What it shows, in one short sentence")}, ("picture", "title", "about"))]
+
+
+def number(text):
+    return {"type": "number", "description": text}
+
+
+PLACE = "in words: top, bottom, front, back, left, right, or several such as 'bottom front left'"
+PART = {
+    "name": words("A different name for each part"),
+    "shape": words("ball: round or egg-shaped, needs width, height and depth. block: a box, needs width, height and depth. limb: a rod, "
+                   "needs length, thick and tip. flat: a thin leaf shape for things like wings, ears, fins, leaves and petals, needs "
+                   "length and width", SHAPES),
+    "width": number("ball, block, flat: side to side"), "height": number("ball, block"), "depth": number("ball, block: front to back"),
+    "length": number("limb, flat: from where it is attached to its tip"),
+    "thick": number("limb: thickness where it is attached"), "tip": number("limb: thickness at its tip"),
+    "on": words("The name of the part it is attached to. Leave out for the main part"),
+    "where": words(f"Where on that part it is attached, {PLACE}. On a limb or flat also: tip, middle or start"),
+    "points": words("limb, flat: the way it points, in the same words, such as 'down' or 'up back left'"),
+    "faces": words("flat: the way its broad side faces: up for a spread wing, front for an elephant's ear, side for a fish's tail"),
+    "color": words("A colour name or #rrggbb"),
+    "mirror": {"type": "boolean", "description": "Also make the same part on the other side, left for right. Use it for pairs, such as eyes or legs"}}
+TITLE_AND_ABOUT = {"title": words("What the sculpture is called"), "about": words("What it shows, in one short sentence")}
+
+
+def part_list(least, text):
+    return {"type": "array", "minItems": least, "maxItems": MAX_PARTS, "description": text,
+            "items": {"type": "object", "properties": PART, "required": ["name", "shape", "color"]}}
+
+
+SCULPTING = [schema("sculpt", "Make your sculpture out of connected parts, which melt together where they meet.", {
+    **TITLE_AND_ABOUT, "parts": part_list(4, "The parts, starting with the main one. Every later part is attached to an earlier one. "
+                                             "Sizes are in centimetres, and the whole is scaled to the size you chose. It stands by "
+                                             "itself and faces the front")}, ("title", "about", "parts"))]
+RESHAPING = [schema("sculpt", "Change your sculpture. Parts you don't mention stay as they are.", {
+    **TITLE_AND_ABOUT, "parts": part_list(0, "New parts, and parts to change under the name they already have. Sizes are in centimetres, "
+                                             "like those of the other parts"),
+    "remove": {"type": "array", "items": {"type": "string"}, "description": "Names of parts to take away, along with whatever is attached to them"}},
+    ("title", "about", "parts"))]
 
 
 def tidy(args):
@@ -275,8 +325,9 @@ def remember(entry, longest=100_000):
         lines += [f"You did: {action['tool']}, {shown or 'as it is'}", f"Result: {action['result'] or 'You stopped halfway.'}"]
         if action.get("poem"):
             lines.append(f"The text:\n{cut(action['poem']['text'], longest)}")
-        if (action.get("painting") or {}).get("about"):
-            lines.append(f"It shows: {action['painting']['about']}")
+        made = action.get("painting") or action.get("sculpture") or {}
+        if made.get("about"):
+            lines.append(f"It shows: {made['about']}")
         if action.get("thought"):
             lines.append(f"You thought: {action['thought']}")
     # What it wrote instead is left out: shown that, models copy it and write again instead of acting.
@@ -285,6 +336,83 @@ def remember(entry, longest=100_000):
 
 def cut(text, longest):
     return text if len(text) <= longest else text[:longest].rsplit("\n", 1)[0] + "\n(The rest has faded.)"
+
+
+# ---- crafts ----------------------------------------------------------------------------
+#
+# Painting a canvas and shaping a sculpture each get a moment of their own, in which the model is asked only for that.
+
+
+class Painting:
+    doing, system, command, result, retry = "painting", PAINTER, "paint_canvas", "painting", ""
+
+    @staticmethod
+    def offered(item):
+        return PAINTING
+
+    @staticmethod
+    def situation(item):
+        now = f"has your picture{f' {item.title!r}' if item.title else ''} on it, which you will paint over" if item.picture else "is blank"
+        return f"YOU ARE AT {item.id}, brush in hand. It {now}."
+
+    @staticmethod
+    def answer(reply):
+        """What the model made, ready for the command, or None. Some models just write it instead of calling the tool."""
+        made = next((args for tool, args in reply.calls if tool == "paint" and args and args.get("picture")), None)
+        drawn = re.search(r"<svg.*</svg>", reply.text, re.S)
+        if made:
+            return {"picture": str(made["picture"]), "title": made.get("title"), "about": made.get("about")}
+        return {"picture": drawn[0]} if drawn else None
+
+    @staticmethod
+    def missing(reply):
+        return "You ran out of room. Use fewer shapes." if reply.cut_off else "There was no picture in your answer."
+
+    @staticmethod
+    def made(item):
+        return {"picture": item.picture, "title": item.title, "about": item.about}
+
+
+class Sculpting:
+    doing, system, command, result = "sculpting", SCULPTOR, "shape_sculpture", "sculpture"
+    retry = " Use modify_sculpture to try again."
+
+    @staticmethod
+    def offered(item):
+        return RESHAPING if item.parts else SCULPTING
+
+    @staticmethod
+    def situation(item):
+        if not item.parts:
+            return (f"YOU ARE AT {item.id}, a lump of clay, with both hands on it. Only the parts you list will exist, so list every part "
+                    "it needs, usually 6 to 20.")
+        parts = "\n".join(json.dumps(p, ensure_ascii=False) for p in item.parts)
+        return (f"YOU ARE AT {item.id}, your sculpture{f' {item.title!r}' if item.title else ''}, with both hands on it. "
+                f"Change what you like. Its parts now:\n{parts}")
+
+    @staticmethod
+    def answer(reply):
+        made = next((args for tool, args in reply.calls if tool == "sculpt" and args and (args.get("parts") or args.get("remove"))), None)
+        if made:
+            return {k: made[k] for k in ("parts", "title", "about", "remove") if made.get(k)}
+        written = re.search(r"\[\s*\{.*\}\s*\]", reply.text, re.S)
+        return {"parts": written[0]} if written else None
+
+    @staticmethod
+    def missing(reply):
+        return "You ran out of room. Use fewer parts." if reply.cut_off else "There were no parts in your answer."
+
+    @staticmethod
+    def made(item):
+        return {"title": item.title, "about": item.about, "parts": [p["name"] for p in item.parts], "form": build(item.parts)}
+
+
+CRAFTS = {"canvas": Painting, "sculpture": Sculpting}       # by what World.awaiting() calls them
+
+
+def craft_in(done):
+    """The craft a finished command leaves to be done, with the id of the object, taken out of its result. Or None."""
+    return next(((craft, done.pop(name)) for name, craft in CRAFTS.items() if name in done), None)
 
 
 # ---- the mind ------------------------------------------------------------------------
@@ -300,7 +428,7 @@ class Mind:
         self.task = self.connection = self.http = None
         self.thinking = set()           # requests the model is working on
         self.reading = False            # is it thinking about something it read?
-        self.painting = ""              # "composing" while it thinks of a picture, then "painting"
+        self.crafting = {c.doing: "" for c in CRAFTS.values()}      # "composing" while it thinks what to make, then e.g. "painting"
         self.bubble = None              # the latest thing to show in the thought bubble: {"id", "text"}
         self.prepared = None            # the settings the model was made ready with
         self.preparing = asyncio.Lock()
@@ -318,7 +446,7 @@ class Mind:
             plan = None
         return {"type": "mind", "state": self.state, "detail": self.detail, "running": self.wanted,
                 "model": self.settings.server["model"], "plan": plan and {"id": plan["id"], "text": plan["plan"], "steps": plan.get("steps") or [], "done": done},
-                "reading": self.reading, "painting": self.painting, "bubble": self.bubble}
+                "reading": self.reading, **self.crafting, "bubble": self.bubble}
 
     async def show(self, state, detail=""):
         self.state, self.detail = state, detail
@@ -382,20 +510,20 @@ class Mind:
         return done
 
     async def by_hand(self, name, args):
-        """A command from the command box. What is read or painted this way, the robot has read or painted too."""
+        """A command from the command box. What is read, painted or sculpted this way, the robot has done too."""
         done = await self.session.run(name, args)
-        poem, canvas = done.pop("poem", None), done.pop("canvas", None)
-        if poem or canvas:
+        poem, craft = done.pop("poem", None), craft_in(done)
+        if poem or craft:
             action = {"tool": name, "args": args, **({"result": done["message"], "ok": True, "poem": poem} if poem else {"result": None, "ok": None})}
             entry = self.journal.new("turn", turn=self.journal.next_turn(), reasoning="", actions=[action], by_hand=True)
-            self.later(self.finish_by_hand(entry, action, canvas))
+            self.later(self.finish_by_hand(entry, action, craft))
         return done
 
-    async def finish_by_hand(self, entry, action, canvas):
+    async def finish_by_hand(self, entry, action, craft):
         await self.write(entry, finished=False)
         try:
-            if canvas:
-                done = await self.compose(entry, action, canvas)
+            if craft:
+                done = await self.compose(entry, action, *craft)
                 action["ok"], action["result"] = done["ok"], done["message"]
             else:
                 await self.ponder(entry, action)
@@ -566,8 +694,9 @@ class Mind:
             ok, result = False, f'Error: There is no tool called "{tool}". Tools: {", ".join(TOOLS)}, finish_plan.'
         else:
             done = await asyncio.shield(self.session.run(tool, args))
-            if done.get("canvas"):
-                done = await self.compose(entry, action, done["canvas"])
+            craft = craft_in(done)
+            if craft:
+                done = await self.compose(entry, action, *craft)
             ok, result = done["ok"], done["message"]
             if done.get("poem"):
                 action["poem"] = done["poem"]
@@ -607,45 +736,43 @@ class Mind:
                 await self.session.put_down()
             await self.session.broadcast(self.status())
 
-    async def compose(self, entry, action, canvas):
-        """The robot stands at a canvas. Ask what it paints, and have it painted. Returns what session.run() would."""
-        life, error = self.life, ""
+    async def compose(self, entry, action, craft, object):
+        """The robot stands at a canvas or some clay. Ask what it makes, and have it made. Returns what session.run() would."""
+        life, error, world = self.life, "", self.session.world
         before = {**entry, "actions": [a for a in entry["actions"] if a is not action]}     # this turn up to now
         history = [before if e is entry else e for e in self.journal.life() if e is not entry or before["actions"]]
         try:
             connection = await self.ready()
             if self.idle:
                 self.state, self.detail = "paused", ""      # getting ready is over
-            for _ in range(PAINT_TRIES):
-                self.painting = "composing"
+            for _ in range(CRAFT_TRIES):
+                item = world.items.get(object)
+                if item is None:
+                    return {"ok": False, "message": f"Error: {object} is gone."}
+                self.crafting[craft.doing] = "composing"
                 await self.session.broadcast(self.status())
-                item = self.session.world.items.get(canvas)
-                now = "is blank" if not item or not item.picture else f"has your picture{f' {item.title!r}' if item.title else ''} on it, which you will paint over"
-                where = f"\n\nYOU ARE AT {canvas}, brush in hand. It {now}." + (f"\nYour last try could not be painted. {error}" if error else "")
-                reply = await self.ask(connection, PAINTER, self.message(history, self.limit, PAINTING, self.intent(history) + where), PAINTING)
+                where = f"\n\n{craft.situation(item)}" + (f"\nYour last try didn't work. {error}" if error else "")
+                offered = craft.offered(item)
+                reply = await self.ask(connection, craft.system, self.message(history, self.limit, offered, self.intent(history) + where), offered)
                 if self.life != life:
                     return {"ok": False, "message": "You stopped halfway."}
-                made = next((args for tool, args in reply.calls if tool == "paint" and args and args.get("picture")), None)
-                drawn = re.search(r"<svg.*</svg>", reply.text, re.S)
-                if not made and drawn:      # some models just write it
-                    made = {"picture": drawn[0]}
-                if not made:
-                    error = "You ran out of room. Use fewer shapes." if reply.cut_off else "There was no picture in your answer."
+                answer = craft.answer(reply)
+                if not answer:
+                    error = craft.missing(reply)
                     continue
-                self.painting = "painting"
+                self.crafting[craft.doing] = craft.doing
                 await self.session.broadcast(self.status())
-                done = await asyncio.shield(self.session.run("paint_canvas", {"object": canvas, "picture": str(made["picture"]),
-                                                                              "title": made.get("title"), "about": made.get("about")}))
+                done = await asyncio.shield(self.session.run(craft.command, {"object": object, **answer}))
                 if done["ok"]:
                     if self.life == life:
-                        item = self.session.world.items[canvas]
-                        action["painting"] = {"picture": item.picture, "title": item.title, "about": item.about}
+                        action[craft.result] = craft.made(world.items[object])
                         action["reasoning"] = reply.reasoning
                     return done
                 error = done["message"].removeprefix("Error: ")
-            return {"ok": False, "message": f"Error: {canvas} is unchanged, because none of your {PAINT_TRIES} tries could be painted. {error}"}
+                log.info("Asking again: %s", error)
+            return {"ok": False, "message": f"Error: {object} is unchanged, because none of your {CRAFT_TRIES} tries worked. {error}{craft.retry}"}
         finally:
-            self.painting = ""
+            self.crafting[craft.doing] = ""
             if self.life == life:
                 await self.session.put_down()
             await self.session.broadcast(self.status())

@@ -11,20 +11,25 @@ import random
 import re
 from dataclasses import replace
 
-from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SPOTLIGHTS, READY_MADE, SIZE_WORDS, SPECS, label)
+from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SCULPTURES, MAX_SPOTLIGHTS, READY_MADE, SCULPTURE, SCULPTURE_HEIGHTS,
+                        SIZE_WORDS, SPECS, label)
 from .paint import (MAX_LAYERS, PATTERNS, Layer, clean_svg, listed, pattern_name, surface_name, surface_size)
 from .placement import (as_kind, as_name, as_point, corner_name, corner_point, find_item, find_layer, heading_to, is_number,
                         nearest_fit, place, problem, wall_name)
 from .poems import pick
+from .sculpt import WIDEST, build, change, complete, dimensions, read_parts, scale_for
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
                     facing as facing_text, fmt, point)
 
 NO_FACING = "A spotlight has no facing, so that was ignored. Aim it with target, such as target=[0, 2]."
 NO_TARGET = "Only a spotlight has a target, so that was ignored."
 NO_PICTURE = "Only a picture frame has a picture and a title, so those were ignored."
+IN_PARTS = "The colours of a sculpture are in its parts. Change those with modify_sculpture."
 PAINT_BY_USING = "A canvas gets its picture when you use it, so picture and title were ignored."
 COVERS = ("red", "teal", "mustard", "navy", "terracotta", "green")     # books in a bookcase
 PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.js is a little shorter
+LUMP = (0.55, 0.45)         # width and height of a lump of clay, compared to the height of the finished sculpture
+HIGHEST = 2.5               # a sculpture can grow to this when parts are added
 PAINT_REACH = 1.0           # the robot paints from this close to a surface
 STAND_GAP = RADIUS + 0.02   # from the edge of a seat to where the robot stands before sitting
 SIT_BACK = 0.2              # how far behind the seat's front edge it sits
@@ -137,6 +142,10 @@ def pick_color(value):
 def pick_size(item, size, notes):
     """Apply a size, given as a word or in metres, to an item. `notes` says so when it had to be limited."""
     spec = item.spec
+    if item.kind == "sculpture":
+        w, d, h = item.w, item.d, item.h
+        k = min(sculpture_height(size) / h, sculpture_height(size) * WIDEST / max(w, d)) * (1 if item.parts else LUMP[1])
+        return replace(item, w=round(w * k, 3), d=round(d * k, 3), h=round(h * k, 3))
     if isinstance(size, str) and size.strip().lower() in SIZE_WORDS:
         k = SIZE_WORDS[size.strip().lower()]
         return replace(item, w=round(spec.w * k, 3), d=round(spec.d if spec.wall else spec.d * k, 3),
@@ -160,6 +169,17 @@ def pick_size(item, size, notes):
         return replace(item, w=given["width"], d=given.get("depth", item.d), h=given.get("height", item.h))
     ranges = ", ".join(f"{n} {u * 0.5:.2f} to {u * 2:.2f}" for n, u in zip(names, usual))
     raise ToolError(f'size for a {label(item.kind)} must be "small", "medium", "large" or [{", ".join(names)}] in metres: {ranges}.')
+
+
+def sculpture_height(size):
+    """The height meant by a size for a sculpture, in metres."""
+    if isinstance(size, str) and size.strip().lower() in SCULPTURE_HEIGHTS:
+        return SCULPTURE_HEIGHTS[size.strip().lower()]
+    if isinstance(size, (list, tuple)) and size and is_number(size[-1]):
+        size = size[-1]         # [width, depth, height]: its shape decides the rest
+    if is_number(size) and 0.2 <= size <= HIGHEST:
+        return float(size)
+    raise ToolError(f'size for a sculpture must be "small", "medium" or "large", or its height in metres, from 0.2 to {HIGHEST}.')
 
 
 def short(text, longest):
@@ -295,6 +315,8 @@ def move(world, to=None, face=None):
 def conjure_object(world, type, at=None, facing=None, color=None, size=None, target=None, picture=None, title=None):
     """Make a new object appear."""
     kind = as_kind(type)
+    if kind == "sculpture":
+        raise ToolError("Sculptures are made with create_sculpture.")
     if kind not in SPECS:
         raise ToolError(f'There is no object type called "{type}". Types: {", ".join(SPECS)}.')
     if len(world.items) >= MAX_ITEMS:
@@ -348,7 +370,10 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
     if color is not None:
         if old.kind == "block":
             raise ToolError("Test blocks can't be recoloured.")
-        item = replace(item, color=pick_color(color))
+        if old.kind == "sculpture":
+            notes.append(IN_PARTS)
+        else:
+            item = replace(item, color=pick_color(color))
     if size is not None:
         item = pick_size(item, size, notes)
     if picture is not None or title is not None:
@@ -416,8 +441,8 @@ def approach(world, item):
     """The path to within reach of something, and the spot where it ends."""
     base = world.items[item.on] if item.on else item
     path = None
-    if item.kind == "bookcase" or item.spec.paints:     # from the front if possible
-        front = item.world(0, item.d / 2 + RADIUS + (0.04 if item.spec.paints else 0.15))
+    if item.kind in ("bookcase", "sculpture") or item.spec.paints:     # from the front if possible
+        front = item.world(0, item.d / 2 + RADIUS + (0.15 if item.kind == "bookcase" else 0.04))
         path = shortest(world, [(front, 0)])
         if path is None and item.spec.paints:
             raise ToolError(f"Can't get to the front of {item.id}: {blockers(world, [front], (item.id,))}.")
@@ -439,6 +464,8 @@ def use_object(world, object):
         return read_from(world, item)
     if item.spec.paints:
         return stand_at(world, item)
+    if item.kind == "sculpture":
+        raise ToolError(f"{item.id} is there to look at. Change it with modify_sculpture.")
     if not item.spec.light:
         usable = [i.id for i in world.items.values() if i.spec.use]
         raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases and canvases can. In the room: {', '.join(usable) or 'none'}.")
@@ -527,6 +554,113 @@ def paint_canvas(world, object, picture, title=None, about=None):
     name = f'"{painted.title}"' if painted.title else "a picture"
     return lambda: (f"Painted {name} on {item.id}."
                     + (f" Left out of the drawing: {', '.join(left_out)}." if left_out else ""))
+
+
+def clay(item, kind, **more):
+    """The gesture of having both hands on a sculpture, still ("clay") or shaping it ("sculpt")."""
+    return {"kind": kind, "at": [round(v, 3) for v in middle(item)], "low": round(item.z, 3), "high": round(item.h, 3), **more}
+
+
+def create_sculpture(world, at=None, size=None, facing=None):
+    """Go somewhere and make a lump of clay. The model is then asked for the parts, which shape_sculpture() makes of it."""
+    if len(world.items) >= MAX_ITEMS:
+        raise ToolError(f"The room is full ({MAX_ITEMS} objects). Remove something first.")
+    mine = [i.id for i in world.items.values() if i.kind == "sculpture"]
+    if len(mine) >= MAX_SCULPTURES:
+        raise ToolError(f"There can be at most {MAX_SCULPTURES} sculptures. Remove one first: {', '.join(mine)}.")
+    on_top = isinstance(at, str) and re.match(r"on (top of )?(?!the floor|the ground)", as_name(at)) and not wall_name(as_name(at).removeprefix("on "))
+    height, notes = sculpture_height(size if size is not None else "small" if on_top else "medium"), []
+    # Find a place with room for the finished piece, which is wider than the clay it starts as.
+    whole = Item("that spot", "sculpture", 0.0, 0.0, round(height * 0.8, 3), round(height * 0.8, 3), height, heading=180.0, color=SCULPTURE.color)
+    whole = place(world, whole, at, facing, (), notes)
+    path, end = approach(world, whole)
+    lump = replace(whole, id=world.new_id("sculpture"), w=round(height * LUMP[0], 3), d=round(height * LUMP[0], 3), h=round(height * LUMP[1], 3))
+
+    def hands_on():
+        world.sculpting, world.gesture = lump.id, clay(lump, "clay")
+    world.begin(walk(world, path, bearing(end, lump.pos)) + gesture(world, "conjure", middle(lump), lambda: world.put(lump), 0.55, 1.5)
+                + [("do", hands_on), ("wait", 0.5)])
+    return lambda: f"Conjured clay for {lump.id} {world.where(lump)}." + "".join(f" {n}" for n in notes)
+
+
+def find_sculpture(world, value):
+    item = find_item(world, value, "object")
+    if item.kind != "sculpture":
+        raise ToolError(f"{item.id} isn't a sculpture. Use modify_object to change it.")
+    return item
+
+
+def modify_sculpture(world, object):
+    """Go to a sculpture and get both hands on it. The model is then asked what to change, which shape_sculpture() does."""
+    item = find_sculpture(world, object)
+    path, end = approach(world, item)
+
+    def hands_on():
+        world.sculpting, world.gesture = item.id, clay(item, "clay")
+    world.begin(walk(world, path, bearing(end, item.pos)) + [("do", hands_on), ("wait", 0.5)])
+    return lambda: f"At {item.id} with both hands on it."
+
+
+def make_room(world, item, old):
+    """Fit a sculpture in where it was, moved a little or made smaller if need be, and find where to stand.
+    Returns the sculpture, the path there and the spot where it ends."""
+    trouble = None
+    for k in (1, 0.8, 0.6, 0.4):
+        draft = replace(item, w=round(item.w * k, 3), d=round(item.d * k, 3), h=round(item.h * k, 3))
+        trouble = problem(world, draft, (old.id,))
+        if trouble:
+            draft = nearest_fit(world, draft, (old.id,), reach=0.6)
+            if draft is None:
+                continue
+        try:
+            path, end = approach(world, old)
+            if not draft.on and draft.contains(*end, RADIUS + 0.02):    # it has grown, so step back
+                path, end = approach(world, draft)
+        except ToolError as error:
+            trouble = str(error)
+            continue
+        return draft, path, end
+    raise ToolError(f"There isn't room for that: {trouble}. Make some room around {old.id}, or move it.")
+
+
+def shape_sculpture(world, object, parts=None, title=None, about=None, remove=None):
+    """Make a lump of clay into a sculpture, or add, change and remove parts of one."""
+    old, notes = find_sculpture(world, object), []
+    if old.parts:
+        whole, added, changed, gone = change(old.parts, parts, remove)
+        k = old.h / dimensions(build(old.parts))[2]     # what stays keeps its size, unless it all gets too big
+        form = build(whole)
+        w, d, h = dimensions(form)
+        k = min(k, HIGHEST / h, HIGHEST * WIDEST / max(w, d), 0.5 / h if old.on else k)
+    else:
+        whole = complete(read_parts(parts))
+        added, changed, gone = [p["name"] for p in whole], [], []
+        form = build(whole)
+        w, d, h = dimensions(form)
+        k = scale_for(form, old.h / LUMP[1])
+    item = replace(old, w=round(w * k, 3), d=round(d * k, 3), h=round(h * k, 3), parts=whole, title=short(title, 80) or old.title,
+                   about=(short(about, 200) or "").rstrip(".") or (None if title else old.about))
+    fitted, path, end = make_room(world, item, old)
+    if fitted.h < item.h - 1e-6:
+        notes.append("Made it smaller, because there wasn't room for more.")
+    seconds = round(min(2 + 0.4 * len(added + changed), 9), 1)
+
+    def hands_on():
+        world.sculpting, world.gesture = old.id, clay(old, "clay")
+
+    def shape():
+        world.gesture = clay(fitted, "sculpt", seconds=seconds)
+        world.put(fitted)
+    world.begin(walk(world, path, bearing(end, fitted.pos)) + [("do", hands_on), ("wait", 0.4), ("do", shape), ("wait", seconds + 0.4),
+                                                               ("do", world.put_down)])
+    name = f'"{fitted.title}"' if fitted.title else "a sculpture"
+    if old.parts:
+        did = "; ".join(f"{what} {', '.join(names)}" for what, names in (("added", added), ("changed", changed), ("removed", gone)) if names)
+        text = f"Reworked {name}, {old.id}: {did}."
+    else:
+        text = f"Sculpted {name}, {old.id}."
+    size = f" It is {fmt(fitted.w)} x {fmt(fitted.d)} m and {fmt(fitted.h)} m high, {world.where(fitted)}."
+    return lambda: text + size + "".join(f" {n}" for n in notes)
 
 
 def sit_down(world, seat, stand, spot):
@@ -754,10 +888,11 @@ def reset(world):
     return lambda: "Room reset."
 
 
-TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, paint_surface,
-                                    remove_paint, wait)}
+TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, create_sculpture, modify_sculpture,
+                                    paint_surface, remove_paint, wait)}
 # Not offered to the model as they are.
-TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas)}
+TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas, shape_sculpture)}
+FOLLOW_UPS = {"paint_canvas": "use_object", "shape_sculpture": "sculpt"}    # the end of something begun, and what the model knows it as
 
 
 def parse(text):
@@ -788,6 +923,6 @@ def start(world: World, name, args):
     missing = [k for k, p in allowed.items() if p.default is p.empty and args.get(k) is None]
     if missing:
         raise ToolError(f"{name} needs {' and '.join(missing)}.")
-    if name != "paint_canvas":      # the brush is already in its hand
+    if name not in FOLLOW_UPS:      # the brush or clay is already in its hands
         world.put_down()
     return func(world, **args)

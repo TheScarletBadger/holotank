@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { portrait } from '/sculpt.js';
 
 const $ = id => document.getElementById(id);
 
@@ -20,7 +21,7 @@ function make(tag, className, text) {
 
 const SHOWN_FOR = 10000;  // milliseconds
 
-/** The bubble beside the robot's head: moving dots while it takes stock, reads or thinks of a picture, then its plan or thought for a while. */
+/** The bubble beside the robot's head: moving dots while it takes stock, reads or thinks what to make, then its plan or thought for a while. */
 export class Bubble {
   constructor(robot, view) {
     Object.assign(this, { robot, view, latest: undefined, until: 0, busy: false });
@@ -34,8 +35,8 @@ export class Bubble {
     this.head = new THREE.Vector3();
   }
 
-  show({ state, reading, painting, bubble }) {
-    this.busy = state === 'planning' || reading || painting === 'composing';
+  show({ state, reading, painting, sculpting, bubble }) {
+    this.busy = state === 'planning' || reading || painting === 'composing' || sculpting === 'composing';
     const id = bubble?.id ?? null;
     if (id === this.latest) return;
     // Something that was already there when the page opened is not news.
@@ -114,6 +115,7 @@ function opening(className, text, more, hint) {
   title.title = hint;
   for (const [name, body] of parts) inside.append(make('h3', '', name), body instanceof Node ? body : make('p', '', body));
   box.append(title, inside);
+  box.addEventListener('toggle', () => { if (box.open) inside.querySelectorAll('figure').forEach(figure => figure.fill?.()); });
   return box;
 }
 
@@ -124,6 +126,18 @@ function painted({ picture, title, about }) {
   image.alt = about || title || '';
   box.append(image);
   if (about) box.append(make('figcaption', '', about));
+  return box;
+}
+
+/** One of the robot's sculptures. The picture is only made once someone wants to see it. */
+function sculpted(sculpture) {
+  const box = make('figure', 'sculpted'), image = make('img');
+  image.alt = sculpture.about || sculpture.title || '';
+  box.append(image);
+  if (sculpture.about) box.append(make('figcaption', '', sculpture.about));
+  box.fill = () => {
+    if (!image.src) image.src = sculpture.portrait ??= portrait(sculpture.form);
+  };
   return box;
 }
 
@@ -139,13 +153,16 @@ function draw(entry) {
   const box = make('article', 'turn');
   const actions = entry.actions.length ? entry.actions : [{ result: entry.said || entry.thought || 'Did nothing', ok: true }];
   actions.forEach((action, i) => {
-    const { poem, thought, painting } = action;
+    const { poem, thought, painting, sculpture } = action;
     if (thought && !poem) box.append(make('p', 'thought', thought));       // from before the robot made plans
     const finished = action.tool === 'finish_plan' && action.ok;
     const kind = finished ? 'finished' : action.ok === false ? 'failed' : action.ok ? 'done' : 'busy';
     const text = finished ? `Plan ended. ${action.result}` : action.result ?? action.tool.replaceAll('_', ' ');
     const more = i ? [] : [['Reasoning', entry.reasoning]];
     if (painting) more.unshift([painting.title ?? 'Painting', painted(painting)], ['Reasoning while painting', action.reasoning]);
+    if (sculpture) {
+      more.unshift([sculpture.title ?? 'Sculpture', sculpted(sculpture)], ['Parts', sculpture.parts.join(', ')], ['Reasoning while sculpting', action.reasoning]);
+    }
     if (poem) more.unshift([`${poem.title}, by ${poem.author}`, poem.text]);
     box.append(opening(`action ${kind}`, text, more, action.tool ? call(action) : ''));
     if (thought && poem) box.append(opening('thought on-text', thought, [['Reasoning', action.reasoning]], 'Show how it got there'));
@@ -198,10 +215,10 @@ let running = false;
 
 export function showMind(mind) {
   running = mind.running;
-  const winding = !running && !mind.reading && !mind.painting && mind.state !== 'paused' && mind.state !== 'loading';
+  const winding = !running && !mind.reading && !mind.painting && !mind.sculpting && mind.state !== 'paused' && mind.state !== 'loading';
   $('run').textContent = running ? 'Pause' : 'Start';
   $('run').classList.toggle('quiet-button', running);
-  $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || (mind.reading ? 'Reading' : mind.painting ? 'Painting' : STATES[mind.state]);
+  $('state').textContent = winding ? 'Finishing, then pausing' : mind.detail || (mind.reading ? 'Reading' : mind.painting ? 'Painting' : mind.sculpting ? 'Sculpting' : STATES[mind.state]);
   $('state').dataset.state = mind.state;
   $('model-name').textContent = mind.model || 'No model chosen';
   $('plan').hidden = !mind.plan;

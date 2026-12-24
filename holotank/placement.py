@@ -115,6 +115,8 @@ def problem(world, item, skip=(), parent=None):
         if any(abs(u) > parent.w / 2 + 0.01 or abs(v) > parent.d / 2 + 0.01
                for u, v in (parent.local(*c) for c in item.corners())):
             return f"it is too big to stand on {parent.id}"
+        if not item.small:
+            return f"it is too tall to stand on {parent.id}"
     if item.kind == "spotlight":
         return None
     clashes = [o.id for o in world.items.values()
@@ -275,8 +277,8 @@ def options_for(world, item, at):
             raise ToolError(f'A {label(item.kind)} lies on the floor. Use [x, y] or "under {ref.id}".')
         if ref.spec.flat:
             return on_surface(item, ref)
-        if not (ref.spec.surface and spec.small):
-            small = ", ".join(label(k) for k, s in SPECS.items() if s.small)
+        if not (ref.spec.surface and item.small):
+            small = ", ".join([*(label(k) for k, s in SPECS.items() if s.small), "small sculpture"])
             tops = ", ".join(label(k) for k, s in SPECS.items() if s.surface)
             raise ToolError(f"A {label(item.kind)} can't stand on {ref.id}. Things that can stand on others: {small}. "
                             f"Things they can stand on: {tops}.")

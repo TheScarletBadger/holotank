@@ -1,10 +1,10 @@
 # Holotank
 
-A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves around, conjures objects and paints
-surfaces as it likes. Sculpting comes next.
+A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves around, conjures objects, paints and
+sculpts as it likes.
 
 **Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
-painting, lighting, saving, the text world map, and a model that decides what to do.
+painting, sculpting, lighting, saving, the text world map, and a model that decides what to do.
 
 ## Running it
 
@@ -45,6 +45,13 @@ read. Nothing tells the robot that it should read, only that it can.
 title and a sentence about what it shows. It gets three tries if the drawing has mistakes. Click `Painted "..."` in the log to
 see the picture. The robot remembers the title and the sentence. Using the canvas again paints over it.
 
+**Sculpting:** the robot picks a spot and a size, walks there, and a lump of clay appears. It is then asked what to make of it: a
+title, a sentence about what it shows, and a list of parts. Each part is attached to another in plain words, such as "ear, on the
+head, top left, pointing up", because models are much better at that than at coordinates. Holotank works out the positions, fills
+small gaps such as a missing size, and scales the whole to the size that was chosen. The parts melt together where they meet. The
+robot gets three tries if something is wrong. If none works the lump stays, and `modify_sculpture` tries again. With the same tool
+it can later add, change and remove parts. Click `Sculpted "..."` in the log to see the sculpture and its parts.
+
 What the model is told is at the top of `holotank/mind.py`. It includes a list of everything it can make and what each thing is
 for, built from `holotank/catalogue.py`. Nothing there gives it a personality or a task.
 
@@ -67,12 +74,15 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size`, a spotlight's `target` or a frame's `picture` and `title` |
 | `remove_object(object="sofa_1")` | Make it disappear |
 | `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, or paint on a canvas |
+| `create_sculpture(at=[0, 2], size="medium")` | Make a lump of clay, then ask the model what to sculpt. Optional: `facing` |
+| `modify_sculpture(object="sculpture_1")` | Go back to a sculpture and ask the model what to change |
 | `paint_surface(surface="north wall", color="cream")` | Plain paint |
 | `paint_surface(surface="floor", pattern="brick", colors=["red", "cream"])` | A pattern. `colors` is optional, background first |
 | `paint_surface(surface="north wall", art="<svg ...>...</svg>", at=[2, 1.5], size=[1, 1])` | A vector drawing |
 | `remove_paint(layer="window_1")`, `remove_paint(surface="north wall")` | Take off one layer, or strip back to the grid |
 | `wait(seconds=5)` | Do nothing for a while |
 | `paint_canvas(object="canvas_1", picture="<svg ...>...</svg>", title="Stormy sea")` | By hand only: paint a canvas yourself |
+| `shape_sculpture(object="sculpture_1", parts=[...], title="Cat", remove=["hat"])` | By hand only: sculpt it yourself, or add, change and remove parts |
 | `reset()` | Reset the environment: room, log and memory |
 | `test_block(at=[2, 2], size=[1, 1, 1])`, `clear_test_blocks()` | Testing only: temporary obstacles |
 
@@ -85,6 +95,23 @@ as you look at the object's front.
 
 **Sizes:** `"small"`, `"medium"`, `"large"`, or metres: `[width, depth, height]`, `[width, depth]` for rugs,
 `[width, height]` for things on walls, and the beam width for spotlights.
+
+**Sculptures:** `"small"` is 0.4 m high and can stand on tables, `"medium"` 1 m and `"large"` 1.8 m, or give a height in metres.
+`modify_object` moves, turns and resizes them. A part has a `name`, a `shape` and a `color`, and these depending on the shape:
+
+| Shape | Sizes in cm |
+|---|---|
+| `ball`, `block` | `width`, `height`, `depth` |
+| `limb` (a rod) | `length`, `thick`, `tip` |
+| `flat` (wings, ears, petals) | `length`, `width` |
+
+`on` names the part it is attached to, `where` says where on that part (`"top left"`, `"tip"`), `points` which way a limb or flat
+part points (`"up back"`), `faces` which way the broad side of a flat part faces (`"up"`, `"front"`, `"side"`), and `mirror=True`
+makes a pair. A sculpture has up to 40 parts.
+
+```
+shape_sculpture(object="sculpture_1", title="Snowman", parts=[{"name": "body", "shape": "ball", "width": 40, "color": "white"}, {"name": "head", "shape": "ball", "width": 25, "on": "body", "where": "top", "color": "white"}, {"name": "nose", "shape": "limb", "length": 12, "thick": 4, "tip": 1, "on": "head", "where": "front", "color": "orange"}])
+```
 
 Something that doesn't quite fit goes to the nearest spot that works, up to 1 m away, and sizes are kept within what the type
 allows. The reply says what changed.
@@ -110,10 +137,11 @@ Programs can send the same commands to `POST /api/command` as
 - `holotank/catalogue.py`: object types, sizes and colours
 - `holotank/placement.py`: working out where objects go and whether they fit
 - `holotank/paint.py`: paint layers, patterns and checking drawings
+- `holotank/sculpt.py`: turning a list of attached parts into shapes with positions
 - `holotank/tools.py`: the commands
 - `holotank/mind.py`: the robot's turns, memory and instructions
 - `holotank/connections.py`: LM Studio, Ollama and OpenAI-compatible servers
 - `holotank/settings.py`: connection and model settings
 - `server.py`: web server
-- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `mind.js`)
+- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `sculpt.js`, `mind.js`)
 - `tests/`: run with `python -m pytest`

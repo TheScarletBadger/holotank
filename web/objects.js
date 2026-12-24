@@ -2,6 +2,7 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { brushAt, drawLayer, PAINTING, rasterise, STROKES } from '/paint.js';
 import { HALF, HEIGHT, MAX_LAMPS, MAX_SPOTS } from '/room.js';
+import { grower, lump, melt } from '/sculpt.js';
 
 // Every object is modelled facing +z, standing on y = 0, to the width, depth and height the server gives.
 const WOOD = '#6d4426', DARK = '#39271a', BRASS = '#c99b45', IRON = '#2b333d', CREAM = '#f3e6c8';
@@ -258,6 +259,42 @@ const BUILD = {
     };
   },
 
+  /** A lump of clay, which grows into a sculpture part by part, and later from one version into the next. */
+  sculpture(k, o) {
+    const clay = k.add(lump(), k.mat('#ffffff', 0.72, { vertexColors: true }));
+    let shown = null, last = null, grow = null, began = 0, seconds = 1;
+    const fit = o => {
+      if (!last?.form) return clay.scale.set(o.w, o.h, o.d);
+      const [x0, y0, z0, x1, y1, z1] = last.form.box, s = o.h / (y1 - y0);
+      clay.scale.setScalar(s);
+      clay.position.set(-(x0 + x1) / 2 * s, -y0 * s, -(z0 + z1) / 2 * s);
+    };
+    k.show = o => {
+      const first = shown === null, before = last;
+      if (o.form && o.form !== shown) {
+        const geometry = melt(o.shape), [x0, y0, z0, x1, y1, z1] = o.shape.box, s = o.h / (y1 - y0);
+        clay.geometry.dispose();
+        clay.geometry = geometry;
+        clay.frustumCulled = false;     // its outline changes while it grows
+        for (const wires of clay.children) wires.geometry = geometry;
+        if (!first) {
+          grow = grower(geometry, { x: (x0 + x1) / 2, y: y0, z: (z0 + z1) / 2, w: before.w / s, h: before.h / s, d: before.d / s }, before.form);
+          [began, seconds] = [performance.now(), o.seconds ?? 4];
+          grow(0);
+        }
+      }
+      shown = o.form ?? '';
+      last = { form: o.shape, w: o.w, h: o.h, d: o.d };
+      fit(o);
+    };
+    k.tick = () => {
+      if (!grow) return;
+      const part = (performance.now() - began) / 1000 / seconds;
+      grow(Math.min(1, part));
+      if (part >= 1) grow = null;
+    };
+  },
+
   bookcase(k, o) {
     const wood = k.mat(o.rgb, 0.75), dark = k.mat(new THREE.Color(o.rgb).multiplyScalar(0.5), 0.7), t = 0.028, random = randomFor(o.id);
     const foot = 0.09, levels = Math.max(2, Math.round((o.h - foot) / 0.37)), step = (o.h - foot - t) / levels, inner = o.w - 2 * t;
@@ -486,6 +523,7 @@ class Thing extends THREE.Group {
     this.goal = V(o.x, o.z, -o.y);
     this.turn = turnFor(o.heading);
     this.kit.show?.(o);
+    this.shadow?.scale.set(o.w, 1, o.d);
   }
 
   settle() {
@@ -626,6 +664,8 @@ export class Objects extends THREE.Group {
     this.room = room;
     this.things = new Map();
     this.pictures = {};       // drawings by key, for picture frames and canvases
+    this.forms = {};          // the shapes of sculptures by key
+    this.seconds = 4;         // how long the robot takes over the sculpture it is working on
     this.going = [];
     // A fixed set of lights that are moved to where they're needed: adding real ones would stall the picture.
     this.lamps = Array.from({ length: MAX_LAMPS }, () => new THREE.PointLight(0xffffff, 0, 7, 2));
@@ -648,7 +688,8 @@ export class Objects extends THREE.Group {
       } else thing.dispose();
     }
     for (const o of list) {
-      const old = this.things.get(o.id), look = JSON.stringify([o.kind, o.w, o.d, o.h, o.rgb, o.kind !== 'canvas' && o.picture]);
+      const old = this.things.get(o.id), look = JSON.stringify(o.kind === 'sculpture' ? [o.kind] : [o.kind, o.w, o.d, o.h, o.rgb, o.kind !== 'canvas' && o.picture]);
+      if (o.form) [o.shape, o.seconds] = [this.forms[o.form], this.seconds];
       if (o.picture?.kind === 'art') o.picture.art = this.pictures[o.picture.key];
       if (old && (o.kind === 'spotlight' || old.look === look)) {
         old.set(o);
