@@ -12,6 +12,16 @@ Holotank provides a 3D environment where a robot avatar is placed under the cont
 creating objects of its own design, painting, writing signs, looking through its own eyes, lighting, saving, the text world map, and a
 model that decides what to do.
 
+## Example
+
+One run of 50 actions, starting from an empty room. The robot chose everything in it, drew the paintings and designed most of the
+objects. The LLM here was a large cloud model; what the robot makes depends on the model you use.
+
+| | |
+|---|---|
+| **After 1 action**<br>![An empty grid room with a sunrise painted on one wall](docs/example/after-01.jpg) | **After 10 actions**<br>![A standing stone under a spotlight on a painted beach, with a driftwood trunk](docs/example/after-10.jpg) |
+| **After 25 actions**<br>![The coast painted on every wall, with a rowing boat, a lit lantern and a pole hung with shells](docs/example/after-25.jpg) | **After 50 actions**<br>![A later sunrise, with a flowering tree, a rain barrel, a stool, a flask and a note on the wall](docs/example/after-50.jpg) |
+
 ## Behavioural Loop
 
 Holotank doesn't give the LLM any goals, and it only has a personality if you write one. Instead it enforces a behaviour loop where each cycle consists of the following stages:
@@ -204,4 +214,5 @@ Programs can send the same commands to `POST /api/command` as
 - `server.py`: web server
 - `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `creation.js`, `sign.js`, `eyes.js`, `mind.js`),
   and the sealed place where creations are built (`model.js`, and `carver.js` inside it)
+- `docs/example/`: the pictures in this README
 - `tests/`: run with `python -m pytest`
