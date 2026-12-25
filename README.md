@@ -1,36 +1,46 @@
 # Holotank
 
-Holotank provides a 3D environment where an avatar is placed under the control of an LLM (designed with local hosting in mind). The avatar can move around, sense, interact with, and modify its environment. Its abilities include
-  -Painting walls and canvases with designed produced by the LLM
-  -Placing objects selected from a premade object library.
-  -Sculpting objects designed by the LLM.
-  -Reading books from a library of public domain texts.
-  -Writing notes authored by the LLM on signs.
+Holotank provides a 3D environment where a robot avatar is placed under the control of an LLM (designed with local hosting in mind). The avatar can move around, sense, interact with, and modify its environment. Its abilities include:
+
+- Painting walls and canvases with designs produced by the LLM.
+- Placing objects selected from a premade object library.
+- Creating any solid object the LLM can design.
+- Reading poems from a library of public domain texts.
+- Writing notes authored by the LLM on signs.
 
 **Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
 creating objects of its own design, painting, writing signs, looking through its own eyes, lighting, saving, the text world map, and a
 model that decides what to do.
 
-##Behavioural Loop
-Holotank does not imbue the LLM with any specific goals or biases. Instead it enforces a behaviour loop where each cycle consists of the following stages;
+## Behavioural Loop
 
-1. The bot 'takes stock': It considers the current state of the environment and its recent actions. It then produces it's 'thoughts' on this in the form of a summary sentence which enters the LLMs context.
-2. The bot comes up with an objective to achieve this cycle.
-3. The bot creates a set of 1-5 actions required for it to achieve this objective.
-4. The bot enacts these actions using tool calls handled by Holotank.
+Holotank doesn't give the LLM any goals, and it only has a personality if you write one. Instead it enforces a behaviour loop where each cycle consists of the following stages:
 
-##Context Preservation
-The log is the bots memory, so its thoughts, plans, actions and everything it has read stay in its context. When that gets
+1. The robot 'takes stock': it considers the current state of the environment and its recent actions. It then produces its 'thoughts' on this in the form of a summary sentence which enters the LLM's context.
+2. The robot comes up with an objective to achieve this cycle.
+3. The robot creates a set of 1-5 actions required for it to achieve this objective.
+4. The robot enacts these actions using tool calls handled by Holotank.
+
+If an action fails, the reason goes back to the LLM and it tries again. A plan ends early after three failed tries, after four walks in
+a row that don't bring it further, or when the robot decides to end it. The panel on the right logs every thought and plan with its
+actions underneath; click one to read the reasoning behind it.
+
+## Context Preservation
+
+The log is the robot's memory, so its thoughts, plans, actions and everything it has read stay in its context. When that gets
 full, older plans are cut down to an outline: what it thought and planned while taking stock, how the plan ended, and which texts it
 read with what it thought of them. The latest plans stay whole. If that isn't enough, the oldest items in memory fade away.
+**Context** under the model's name shows how much of the context the last message to the model filled, with a mark where older plans
+start to be cut down.
 
 ## Running Holotank
+
 Double-click `Start Holotank.bat`. A terminal shows the log and the room opens in your browser. Closing the terminal stops the server.
 
 First-time setup: `pip install -r requirements.txt`, then `powershell -ExecutionPolicy Bypass -File tools/make_shortcut.ps1`
 for the desktop icon. The page loads Three.js from a CDN, so it needs an internet connection.
 
-## Details
+## Choosing a model
 
 Open the settings (gear icon), choose the connection, address and model, and press **Apply**. Then press **Start**.
 The robot is paused whenever Holotank opens.
@@ -40,6 +50,8 @@ The robot is paused whenever Holotank opens.
 | LM Studio | Set from here, reloads the model | Set from here, reloads the model |
 | Ollama | Set from here | Set from here. At 100% Ollama decides by itself |
 | Other (OpenAI-compatible) | Enter what the server uses | Not available |
+
+## Details
 
 **Sessions** in the settings keeps the room, the log and the pictures of what the robot looked at in one file in `data/sessions`.
 Loading it goes back to that moment with the robot paused, and pressing Start carries on with its plan. The settings are not part of
