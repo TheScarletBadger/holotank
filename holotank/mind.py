@@ -23,7 +23,8 @@ log = logging.getLogger("holotank")
 
 BODY = """\
 You now have a body: a small robot standing in a room, 10 by 10 metres and 4 metres high. The tools you have are what your \
-body can do. The room and everything in it stay as you leave them.
+body can do. The room and everything in it stay as you leave them, until you decide otherwise: you can move, change or erase \
+anything in it, your own sculptures and paintings included.
 
 Nobody is giving you instructions and there is no task. There is no user in this conversation, only you and the room. Your \
 memory and senses arrive by themselves each turn. From here on, every choice is yours."""
@@ -33,6 +34,7 @@ def options():
     notes = {"book": " (always the same poem)", "bookcase": " (a different poem each time)", "canvas": " (starts blank)", "sign": f" (you are asked for up to {MAX_TEXT} characters as soon as it hangs, and again when you use it)"}
     groups, left = [], dict(SPECS)
     for use, fits in (("Sit on", lambda s: s.seat), ("Read", lambda s: s.reads), ("Paint a picture on", lambda s: s.paints), ("Write on", lambda s: s.writes),
+                      ("See yourself in", lambda s: s.mirrors),
                       ("Switch on or off", lambda s: s.light), ("Put small things on", lambda s: s.surface),
                       ("Show a picture you draw or choose", lambda s: s is SPECS["picture_frame"]), ("Only to look at", lambda s: True)):
         found = [kind for kind, spec in left.items() if fits(spec)]
@@ -47,8 +49,8 @@ def system(sees):
     """What the model is told before every plan and action. Some models can look at pictures, and those can use its eyes."""
     return BODY + f"""
 
-Your body can walk, sit, read, switch lights on and off, make, change and remove objects, sculpt, write signs, paint pictures on a canvas, \
-and paint the walls, floor and ceiling with colours, patterns or your own drawings. {'It can also look at things, which shows them to you through your own eyes. ' if sees else ''}\
+Your body can walk, sit, read, switch lights on and off, make objects, sculpt, move, change or erase any object or sculpture, write signs, \
+paint pictures on a canvas, and paint the walls, floor and ceiling with colours, patterns or your own drawings. {'It can also look at things, which shows them to you through your own eyes. ' if sees else ''}\
 What you sense of the room is complete: nothing is hidden.
 
 {options()}
@@ -76,6 +78,11 @@ LOOKING = BODY + """
 
 You are looking at something. The picture is what your eyes see from where you are. Something about it comes to you: what you \
 notice, or what you make of it."""
+
+# Used while it looks into a mirror. Nothing says that the robot in the picture is itself: models work that out.
+MIRROR = BODY + """
+
+You are standing in front of a mirror, looking into it. Something about it comes to you: what you notice, or what you make of it."""
 
 # Used while it stands at a canvas.
 PAINTER = BODY + """
@@ -152,16 +159,18 @@ ABILITIES = {
     "conjure_object": ("Make an object appear, anywhere in the room. It works from where you are, without walking there first.",
                        {"type": words("What to make", SPECS), "at": WHERE, "facing": FRONT, "color": COLOR, "size": SIZE,
                         "target": TARGET, "picture": PICTURE, "title": TITLE}, ("type", "at", "facing")),
-    "modify_object": ("Move, turn, recolour or resize an object that is in the room, or change the picture in a frame, from where you are.",
+    "modify_object": ("Move, turn, recolour or resize any object in the room, or move, turn or resize a sculpture, or change the picture in a frame. "
+                      "It works from where you are.",
                       {"object": ITEM, "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE, "target": TARGET,
                        "picture": PICTURE, "title": TITLE}, ("object",)),
-    "remove_object": ("Make an object disappear, from where you are.", {"object": ITEM}, ("object",)),
+    "remove_object": ("Erase any object or sculpture in the room. It works from where you are.", {"object": ITEM}, ("object",)),
     "use_object": ("Walk to an object and use it: sit on a seat, switch a light on or off, read a book or something from a bookcase, paint a picture on a "
-                   "canvas, or write on a sign. For a canvas or sign you are then asked for the picture or text.", {"object": ITEM}, ("object",)),
+                   "canvas, write on a sign, or see yourself in a mirror. For a canvas or sign you are then asked for the picture or text.", {"object": ITEM}, ("object",)),
     "create_sculpture": ("Walk to a spot and sculpt something of your own there, out of clay. You are then asked for the parts it is made of.",
                          {"at": WHERE, "size": words("How big: small is about 0.4 m high and can stand on a table, medium 1 m, large 1.8 m",
                                                      ("small", "medium", "large")), "facing": FACING}, ("at", "size")),
-    "modify_sculpture": ("Walk to a sculpture you made and add, change or take away parts. You are then asked what to change.",
+    "modify_sculpture": ("Walk to a sculpture you made and add, change or take away parts. You are then asked what to change. To move or erase a "
+                         "whole sculpture, use modify_object or remove_object.",
                          {"object": words('The sculpture\'s id, such as "sculpture_1"')}, ("object",)),
     "paint_surface": (
         "Paint a wall, the floor or the ceiling in one colour or a ready-made pattern. Give color or pattern. Leave out at and size to cover "
@@ -175,7 +184,7 @@ ABILITIES = {
         "picture. Leave out at and size to use the whole surface. It goes on top of the paint that is already there.",
         {"surface": words("Which surface", SURFACES), "at": AREA, "size": AREA_SIZE,
          "repeat": {"type": "number", "description": "Only for wallpaper: repeat the picture every so many metres"}}, ("surface",)),
-    "remove_paint": ("Take off one layer of paint, or strip a whole surface.",
+    "remove_paint": ("Erase one layer of paint, such as a picture you painted, or strip a whole surface.",
                      {"layer": words("A painted layer's id"), "surface": words("A surface to strip", SURFACES)}, ()),
     "look_at": ("Look at something. You turn to it, step back if you stand too close to see all of it, and see it through your own eyes, as a picture.",
                 {"target": either('What to look at: the id of an object or painted layer, a wall or corner, "floor", "ceiling", "room", '
@@ -196,8 +205,8 @@ def planning(sees):
                        "something bigger can carry on in your next plan. It appears in a thought bubble beside your head"),
     "actions": {"type": "array", "items": {"type": "string"}, "minItems": 1, "maxItems": MAX_STEPS, "description":
                 "One to five actions, in the order you will do them, each in a few plain words. One action is one thing your body does: "
-                "walk somewhere, make, change or remove one object, use one, make or change one sculpture, paint or strip one surface, "
-                f"{'look at something, ' if sees else ''}or wait. Making, changing and removing objects works from anywhere. Using, painting or sculpting something includes walking to it, "
+                "walk somewhere, make one object, move, change or erase one that is there, use one, make, move, change or erase one sculpture, paint or strip one surface, "
+                f"{'look at something, ' if sees else ''}or wait. Making objects, and moving, changing or erasing what is there, works from anywhere. Using, painting or sculpting something includes walking to it, "
                 "and making a sign includes writing on it. So walking is only an action of its own when you want to be somewhere"}},
     ("objective", "actions"))]
 
@@ -369,7 +378,7 @@ def plan_size(plan):
 
 DOING = (r"sit|use|read|make|create|conjure|build|add|put|place|position|set|hang|install|bring|carry|arrange|rearrange|furnish|replace|"
          r"paint|repaint|draw|cover|decorate|colou?r|recolou?r|sculpt|shape|reshape|carve|mou?ld|write|rewrite|reword|switch|light|"
-         r"turn (?:.*\b)?(?:on|off)|remove|delete|clear|strip|take(?! (?:\w+ )?(?:few )?steps?\b)|change|modify|adjust|resize|enlarge|shrink|"
+         r"turn (?:.*\b)?(?:on|off)|remove|erase|delete|destroy|discard|dismantle|get rid of|relocate|clear|strip|take(?! (?:\w+ )?(?:few )?steps?\b)|change|modify|adjust|resize|enlarge|shrink|"
          r"rotate|open|wait|rest|relax|lie|pause")
 LOOKING_WORDS = r"look|see|view|admire|observe|examine|inspect|study|watch|check"
 OPENING = r"^(?:(?:first|then|next|now|finally|i|will|i'll|want to|let me|try to|and|go(?= (?:and )?(?:{0})\b)),?\s+)*"
@@ -1091,7 +1100,7 @@ class Mind:
             if not picture:
                 action["result"] = "Error: " + ("You can't see right now. Your other senses still work." if connection.sees else
                                                 "Your eyes don't work, because the chosen model can't look at pictures. Your other senses do.")
-                self.session.world.last_action = f"look_at: {action['result']}"
+                self.session.world.last_action = f"{action['tool']}: {action['result']}"
                 return False
             action["view"] = self.keep_view(f"{entry['id']}-{len(entry['actions'])}", picture)
             await self.write(entry, finished=False)
@@ -1102,10 +1111,13 @@ class Mind:
                 what += f", {'your own ' if item.kind == 'sculpture' and item.parts else ''}{self.session.world.name(item)}{self.session.world.contents(item)}"
             elif layer:
                 what += f", your own {layer.looks()} on the {layer.surface}"
-            message = (f"YOU ARE LOOKING AT {what}\nIt is {view['far']:.1f} m from your eyes. You are not in the picture yourself. Where nothing is "
-                       "painted, the room shows its dark grid with blue lines."
-                       + (f"\n\nYOUR PLAN\n{plan['plan']}" if plan and not entry.get("by_hand") else ""))
-            reply = await self.ask(connection, LOOKING, message, NOTICING, picture)
+            if view.get("mirror"):
+                message = f"YOU ARE LOOKING INTO {view['name']}, a mirror on the {item.wall} wall" if item else "YOU ARE LOOKING INTO a mirror"
+            else:
+                message = (f"YOU ARE LOOKING AT {what}\nIt is {view['far']:.1f} m from your eyes. You are not in the picture yourself. Where nothing is "
+                           "painted, the room shows its dark grid with blue lines.")
+            message += (f"\n\nYOUR PLAN\n{plan['plan']}" if plan and not entry.get("by_hand") else "")
+            reply = await self.ask(connection, MIRROR if view.get("mirror") else LOOKING, message, NOTICING, picture)
             self.looking = False
             made = next((args["noticed"] for tool, args in reply.calls if tool == "notice" and args and args.get("noticed")), reply.text)
             noticed = " ".join(str(made).split())[:400]

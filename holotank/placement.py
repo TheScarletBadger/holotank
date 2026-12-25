@@ -3,7 +3,7 @@ import math
 import re
 from dataclasses import replace
 
-from .catalogue import ALIASES, HANG_HEIGHT, SPECS, label
+from .catalogue import ALIASES, SPECS, label
 from .world import COMPASS, HALF, HEIGHT, RADIUS, WALLS, ToolError, angle_diff, bearing, point
 
 TOUCH = 0.02       # gap left between furniture and a wall
@@ -149,7 +149,7 @@ def against_wall(item, wall, along=None):
     nx, ny = WALLS[wall]
     heading = (COMPASS.index(wall) * 45.0 + 180) % 360
     hung = item.spec.wall
-    extra = {"wall": wall if hung else None, "on": None, "z": HANG_HEIGHT - item.h / 2 if hung else 0.0}
+    extra = {"wall": wall if hung else None, "on": None, "z": item.spec.hang - item.h / 2 if hung else 0.0}
     start = along or 0.0
 
     def option(shift):

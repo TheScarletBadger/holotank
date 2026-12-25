@@ -209,7 +209,7 @@ class World:
         self.painting = None       # id of the canvas it stands at, brush in hand
         self.mural = None          # the area of a wall, floor or ceiling it is about to draw on, as a Layer without a drawing
         self.signing = None        # id of the sign it is about to write on
-        self.looking = None        # what it is looking at: {"name", "eye", "heading", "pitch", "far"}
+        self.looking = None        # what it is looking at: {"name", "eye", "heading", "pitch", "far"}, and for a mirror {"mirror", "near", "hide"}
         self.sculpting = None      # id of the sculpture it has its hands on
         self.read = []             # every poem read so far, the latest last
         self.queue = []            # phases of the current action, see step()

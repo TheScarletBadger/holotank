@@ -70,6 +70,10 @@ offered to models that can look at pictures. LM Studio and Ollama say which ones
 settings. The browser draws the picture, so Holotank has to be open in a tab, which can be in the background. The latest 300 pictures
 are kept, until the environment is reset.
 
+**Mirrors:** a mirror hangs on a wall. When the robot uses one, it stands in front of it and sees its own reflection, with the room behind
+it and the other way round, as in a real mirror. What it notices is kept in the same way as when it looks at something. In the 3D view the
+glass is plain. Looking at a mirror with `look_at` only shows the mirror itself.
+
 **Sculpting:** the robot picks a spot and a size, walks there, and a lump of clay appears. It is then asked what to make of it: a
 title, a sentence about what it shows, and a list of parts. Each part is attached to another in plain words, such as "ear, on the
 head, top left, pointing up", because models are much better at that than at coordinates. Holotank works out the positions, fills
@@ -103,7 +107,7 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `conjure_object(type="picture_frame", at="north wall", picture="<svg ...>...</svg>", title="Stormy sea")` | A frame with a drawing or a pattern (`picture="damask"`). Without `picture` it gets a ready-made one |
 | `modify_object(object="sofa_1", color="red")` | Change `at`, `facing`, `color`, `size`, a spotlight's `target` or a frame's `picture` and `title` |
 | `remove_object(object="sofa_1")` | Make it disappear |
-| `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint on a canvas, or write on a sign |
+| `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint on a canvas, write on a sign, or look into a mirror |
 | `look_at(target="sofa_1")` | Look at an object, painted layer, wall, corner, `"floor"`, `"ceiling"`, `"room"` or point (`[x, y]` or `[x, y, height]`) |
 | `create_sculpture(at=[0, 2], size="medium")` | Make a lump of clay, then ask the model what to sculpt. Optional: `facing` |
 | `modify_sculpture(object="sculpture_1")` | Go back to a sculpture and ask the model what to change |
@@ -120,7 +124,7 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `test_block(at=[2, 2], size=[1, 1, 1])`, `clear_test_blocks()` | Testing only: temporary obstacles |
 
 **Types:** chair, armchair, sofa, stool, table, coffee_table, desk, bookcase, book, floor_lamp, table_lamp, lantern,
-spotlight, rug, potted_plant, vase, picture_frame, sign, clock, canvas.
+spotlight, rug, potted_plant, vase, picture_frame, sign, clock, mirror, canvas.
 
 **Directions for `facing`:** a direction such as `"south"` or `"north-east"`, or something to face: an object, a wall, a corner or
 `[x, y]`. A spotlight shines at what it faces, unless it has a `target`. Things on a wall always face into the room.

@@ -458,6 +458,31 @@ const BUILD = {
     };
   },
 
+  /** Silvery glass. It shows no reflection here: only the robot sees that, when it uses the mirror. */
+  mirror(k, o) {
+    const frame = k.mat(o.rgb, 0.35, { metalness: 0.45 }), t = Math.min(o.w, o.h) * 0.07;
+    for (const s of [-1, 1]) {
+      k.box(o.w, t, o.d, 0.01, frame, 0, o.h / 2 + s * (o.h / 2 - t / 2), 0);
+      k.box(t, o.h - t, o.d, 0.01, frame, s * (o.w / 2 - t / 2), o.h / 2, 0);
+    }
+    const page = document.createElement('canvas'), high = page.height = 512, wide = page.width = Math.max(64, Math.min(2048, Math.round(high * o.w / o.h)));
+    const g = page.getContext('2d'), silver = g.createLinearGradient(0, 0, 0, high);
+    [[0, '#dfe9f0'], [0.55, '#a9bccb'], [1, '#7f95a8']].forEach(([at, color]) => silver.addColorStop(at, color));
+    g.fillStyle = silver;
+    g.fillRect(0, 0, wide, high);
+    g.fillStyle = 'rgba(255, 255, 255, 0.28)';
+    for (const [from, broad] of [[0.5, 0.16], [0.74, 0.05]]) {       // two streaks of light across the glass
+      const x = from * (wide + high * 0.5);
+      g.beginPath();
+      [[x, 0], [x + broad * high, 0], [x + (broad - 0.5) * high, high], [x - 0.5 * high, high]].forEach(p => g.lineTo(...p));
+      g.fill();
+    }
+    const map = new THREE.CanvasTexture(page);
+    map.colorSpace = THREE.SRGBColorSpace;
+    map.anisotropy = 8;
+    k.add(new THREE.BoxGeometry(o.w - t, o.h - t, o.d * 0.5), k.mat('#ffffff', 0.12, { map, metalness: 0.25, emissive: '#ffffff', emissiveMap: map, emissiveIntensity: 0.16 }), 0, o.h / 2, -o.d * 0.2);
+  },
+
   clock(k, o) {
     const r = Math.min(o.w, o.h) / 2, y = o.h / 2, dark = k.mat(IRON, 0.5), rim = k.mat(o.rgb, 0.35), hand = k.mat('#d9412f', 0.5);
     k.add(new THREE.CylinderGeometry(r * 0.94, r * 0.94, o.d * 0.7, 56), k.mat(CREAM, 0.7), 0, y, -o.d * 0.12).rotation.x = Math.PI / 2;

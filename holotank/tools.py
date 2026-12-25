@@ -31,6 +31,7 @@ PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.j
 EYES = 1.15                 # height of its eyes when it stands
 VIEW = (0.577, 0.433)       # how far it sees to each side and up or down, per metre ahead. ACROSS in web/eyes.js is the same
 SNUG = 0.92                 # how much of its view something may fill
+MIRROR_GAP = 1.3            # how far from a mirror it stands to look into it
 ASLANT = 25                 # degrees to the side of something on a wall that it still sees well from
 WRITE_TIME = 3.2            # seconds to write on a sign. WRITING in web/sign.js is a little shorter
 LUMP = (0.55, 0.45)         # width and height of a lump of clay, compared to the height of the finished sculpture
@@ -475,7 +476,7 @@ def approach(world, item):
 
 
 def use_object(world, object):
-    """Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint a picture on a canvas, or write on a sign."""
+    """Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint on a canvas, write on a sign, or look into a mirror."""
     item = find_item(world, object, "object")
     if item.spec.seat:
         return sit_on(world, item)
@@ -486,11 +487,13 @@ def use_object(world, object):
     if item.spec.writes:
         world.begin(at_the_sign(world, item)[0] + [("wait", 0.5)])
         return lambda: f"At {item.id} with a brush."
+    if item.spec.mirrors:
+        return look_into(world, item)
     if item.kind == "sculpture":
         raise ToolError(f"{item.id} is there to look at. Change it with modify_sculpture.")
     if not item.spec.light:
         usable = [i.id for i in world.items.values() if i.spec.use]
-        raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases, canvases and signs can. In the room: {', '.join(usable) or 'none'}.")
+        raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases, canvases, signs and mirrors can. In the room: {', '.join(usable) or 'none'}.")
 
     def switch():
         now = world.items[item.id]
@@ -1062,6 +1065,52 @@ def look_at(world, target):
         world.looking, world.gesture = view, {"kind": "look", "at": [round(v, 3) for v in (x, y, z)]}
     # In a seat only its head turns.
     world.begin(([] if seat else walk(world, path, heading)) + [("do", look), ("wait", 0.8)])
+    return lambda: view["result"]
+
+
+def look_into(world, item):
+    """Stand in front of a mirror and look into it. What it shows is what someone just as far behind the glass would see, the other way round."""
+    nx, ny = WALLS[item.wall]
+
+    def gap(spot):
+        return HALF - spot[0] * nx - spot[1] * ny
+
+    def glass(spot):
+        """The point of the wall straight ahead."""
+        return spot[0] + nx * gap(spot), spot[1] + ny * gap(spot)
+
+    def rate(spot):
+        """How far this is from the best spot, or None if it can't see itself from there."""
+        aside, away = math.dist(glass(spot), item.pos), gap(spot)
+        if aside > max(0.15, item.w * 0.4) or not 0.7 <= away <= 3 or any(b.crosses(spot, glass(spot)) for b in tall):
+            return None
+        return round(aside + abs(away - MIRROR_GAP), 2)
+
+    tall = [b for b in world.solids if not b.wall and b.z + b.h > EYES]
+    here = rate(world.origin)
+    path = []
+    if here is None or here > 0.3:
+        spots = [(off, steps, (i * CELL, j * CELL)) for (i, j), steps in world.reachable()[0].items() if (off := rate((i * CELL, j * CELL))) is not None]
+        if spots:
+            path = world.find_path(min(spots)[2])
+        elif here is None:
+            best = (item.x - nx * MIRROR_GAP, item.y - ny * MIRROR_GAP)
+            raise ToolError(f"Can't get to the front of {item.id}: {blockers(world, [best], (item.id,))}.")
+    spot = path[-1] if path else world.origin
+    away, ahead = gap(spot), glass(spot)
+
+    def unseen(other):
+        """Is it on the same wall, or right against it? A mirror doesn't show that, and here its back would be in the way."""
+        return other.wall == item.wall or (min(map(gap, other.corners())) < 0.05 and not other.spec.light and not other.spec.flat
+                                           and not world.children(other.id))
+    view = {"name": item.id, "mirror": True, "eye": [round(v, 3) for v in (spot[0] + 2 * nx * away, spot[1] + 2 * ny * away, EYES)],
+            "heading": item.heading, "pitch": 0, "far": round(2 * away, 2), "near": round(away + 0.01, 3),
+            "hide": [i.id for i in world.items.values() if unseen(i)],
+            "result": f"Looked into {item.id}."}
+
+    def look():
+        world.looking, world.gesture = view, {"kind": "look", "at": [round(v, 3) for v in (*ahead, EYES)]}
+    world.begin(walk(world, path, bearing(spot, ahead)) + [("do", look), ("wait", 0.8)])
     return lambda: view["result"]
 
 

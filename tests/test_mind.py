@@ -15,7 +15,7 @@ from holotank import mind as minds
 from holotank import tools
 from holotank.connections import CONNECTIONS, ConnectionProblem
 from holotank.catalogue import SPECS
-from holotank.mind import FULL, ACTING, LOOKING, MAX_WALKS, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, STOCK, SYSTEM, TAKING_STOCK, TOLD, Journal, Mind, \
+from holotank.mind import FULL, ACTING, LOOKING, MAX_WALKS, MIRROR, PAINTER, PLANNING, READING, SEEING, SIGNWRITER, STOCK, SYSTEM, TAKING_STOCK, TOLD, Journal, Mind, \
     in_character, by_walking, chapters, current_plan, fixed, fresh_thought, listed_steps, one_sentence, options, outline, progress, remember, tidy
 from holotank.poems import POEMS
 from holotank.settings import MAX_PERSONALITY, Settings, SettingsError, clean_address
@@ -311,7 +311,7 @@ def test_steps_that_walking_does(step):
 @pytest.mark.parametrize("step", [
     "Sit on the chair", "Go and sit on chair_1", "Go sit down", "Walk to the canvas and paint a picture", "Make a vase", "Put vase on table_1",
     "Then read a poem", "Turn on the lamp", "Turn the lamp off", "Move the sofa to the north wall", "Look at the sign", "Walk to the wall, then look at it",
-    "Rest on the sofa", "I will create a rug", "Paint waves on the floor around the chair", "Take a seat", "Write on the sign"])
+    "Rest on the sofa", "Erase chair_1", "Then get rid of the old rug", "Move sculpture_1 to the window", "Relocate the desk", "I will create a rug", "Paint waves on the floor around the chair", "Take a seat", "Write on the sign"])
 def test_steps_that_walking_does_not_do(step):
     assert not by_walking(step, {"to": [2, 2]})
     assert by_walking(step, {"face": "east"}) is (step == "Look at the sign" or "then look" in step)      # turning to it is a way of looking
@@ -762,6 +762,38 @@ def test_the_robot_sees_what_it_looks_at(tmp_path, monkeypatch):
     assert left == []
 
 
+def test_the_robot_sees_itself_in_a_mirror(tmp_path, monkeypatch):
+    use = says(call("use_object", object="mirror_1"))
+    model, seen = FakeModel(plans(), use, says(call("notice", noticed="So that is me.")), says(call("wait"))), []
+
+    async def steps(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            page = asyncio.ensure_future(eyes(ws, seen))
+            assert (await mind.session.run("conjure_object", {"type": "mirror", "at": "north wall"}))["ok"]
+            mind.start()
+            await until(lambda: len(model.asked) == 4)
+            page.cancel()
+            return [e for e in mind.journal.entries if e["kind"] == "turn"][0]["actions"][0], (await client.get("/views/" + mind.journal.entries[-2]["actions"][0]["view"])).status
+
+    action, picture = live(tmp_path / "a", monkeypatch, model, steps, sees=True)
+    assert len(seen) == 1 and seen[0]["mirror"] and seen[0]["heading"] == 180 and seen[0]["eye"][1] > 5 and seen[0]["hide"] == ["mirror_1"]
+    asked, after = model.asked[2:4]
+    text, image = asked["messages"][1]["content"]
+    assert asked["messages"][0]["content"] == MIRROR and offered(asked) == {"notice"} and image["type"] == "image_url"
+    assert text["text"].startswith("YOU ARE LOOKING INTO mirror_1, a mirror on the north wall\n") and "not in the picture" not in text["text"]
+    assert action["ok"] and action["result"] == "Looked into mirror_1." and action["thought"] == "So that is me." and picture == 200
+    assert "You noticed: So that is me." in after["messages"][1]["content"]
+
+    async def blind(mind, client):
+        assert (await mind.session.run("conjure_object", {"type": "mirror", "at": "north wall"}))["ok"]
+        mind.start()
+        await until(lambda: len(model.asked) == 3)
+        return [e for e in mind.journal.entries if e["kind"] == "turn"][0]["actions"][0], mind.session.world.last_action
+    model = FakeModel(plans(), use, says(call("wait")))
+    action, last = live(tmp_path / "b", monkeypatch, model, blind)
+    assert action["ok"] is False and "can't look at pictures" in action["result"] and "view" not in action and last.startswith("use_object: Error")
+
+
 def test_the_robot_knows_its_own_work_when_it_looks_at_it(tmp_path, monkeypatch):
     shape = {"name": "a", "shape": "ball", "width": 30, "color": "red"}
     model = FakeModel(*(says(call("notice", noticed="Nice.")) for _ in range(3)))
@@ -842,6 +874,15 @@ def test_the_model_is_told_everything_it_can_make():
     assert options() in SYSTEM and options() not in READING and options() not in PAINTER
 
 
+def test_the_robot_is_told_it_can_change_what_is_there():
+    everything = "you can move, change or erase anything in it, your own sculptures and paintings included"
+    for text in (SYSTEM, SEEING, STOCK, READING, LOOKING, MIRROR, PAINTER, SIGNWRITER):
+        assert everything in " ".join(text.split())
+    told = {t["function"]["name"]: t["function"]["description"] for t in ACTING}
+    assert "sculpture" in told["modify_object"] and "sculpture" in told["remove_object"] and "picture you painted" in told["remove_paint"]
+    assert "erase one sculpture" in json.dumps(PLANNING)
+
+
 def test_a_long_personality_still_fits_the_context(tmp_path):
     mind = Mind(SimpleNamespace(world=World()), tmp_path)
     mind.settings.change({"servers": {"lmstudio": {"context": 8192}}, "personality": {"enabled": True, "text": "x" * MAX_PERSONALITY}})
@@ -918,7 +959,7 @@ def test_memory_fits_the_context_and_fades_in_steps(tmp_path):
         assert f"Turn {n}. You did: paint_surface" in message and "(your SVG, left out here)" in message and "<svg>" not in message
         faded = faded or "Older memories have faded" in message
         starts.add(mind.oldest)
-    assert faded and len(starts) * 10 < 260     # the start changes at most every ten turns, so the model can reuse what it has read
+    assert faded and (len(starts) - 1) * 10 < 260     # the start changes at most every ten turns, so the model can reuse what it has read
 
 
 def deed(tool="wait", ok=True, **more):

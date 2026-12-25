@@ -308,7 +308,7 @@ def test_the_room_says_what_can_be_used(world):
     for kind, at in (("vase", [3, 3]), ("sofa", [0, 2]), ("bookcase", "north wall"), ("floor_lamp", [-3, 0]), ("chair", [3, 0])):
         conjure(world, type=kind, at=at)
     assert "CAN BE USED sofa_1, chair_1 (sit); bookcase_1 (read); floor_lamp_1 (switch on or off)." in world.describe()
-    refuse(world, 'use_object(object="vase_1")', "bookcases, canvases and signs can", "sofa_1, bookcase_1")
+    refuse(world, 'use_object(object="vase_1")', "bookcases, canvases, signs and mirrors can", "sofa_1, bookcase_1")
 
 
 def test_books_are_saved_and_old_shelves_become_bookcases(world):
@@ -618,6 +618,58 @@ def test_it_steps_back_from_paint_and_furniture_but_not_for_the_room_or_from_a_s
     run(world, 'use_object(object="sofa_1")')
     seat = world.pos
     assert run(world, f'look_at(target="{wall}")') == f"Looked at {wall}." and world.sitting == "sofa_1" and world.pos == seat
+
+
+@pytest.mark.parametrize("wall, ahead, stands, eye, faces", [
+    ("north", 0, (0, 3.7), (0, 6.3), 180), ("east", 90, (3.7, 0), (6.3, 0), 270), ("south", 180, (0, -3.7), (0, -6.3), 0), ("west", 270, (-3.7, 0), (-6.3, 0), 90)])
+def test_a_mirror_shows_the_robot_from_behind_the_glass(world, wall, ahead, stands, eye, faces):
+    assert run(world, f'conjure_object(type="mirror", at="{wall} wall", color="teal")').startswith(f"Conjured mirror_1 (teal mirror) on the {wall} wall")
+    mirror = world.items["mirror_1"]
+    assert (mirror.w, mirror.h, mirror.z) == (0.8, 1.2, pytest.approx(0.8)) and "mirror_1 (see yourself in)" in world.describe()
+    assert run(world, 'use_object(object="mirror_1")') == "Looked into mirror_1."
+    assert world.pos == pytest.approx(stands, abs=0.01) and world.heading == pytest.approx(ahead)
+    view = world.looking
+    assert view["mirror"] and view["eye"] == pytest.approx([*eye, 1.15], abs=0.01) and (view["heading"], view["pitch"]) == (faces, 0)
+    assert view["near"] == pytest.approx(1.31, abs=0.01) and view["far"] == pytest.approx(2.6, abs=0.01) and view["hide"] == ["mirror_1"]
+    assert world.awaiting() == {"view": view} and world.gesture["at"] == pytest.approx([math.copysign(5, stands[0]) if stands[0] else 0,
+                                                                                         math.copysign(5, stands[1]) if stands[1] else 0, 1.15], abs=0.01)
+    spot = world.pos
+    run(world, 'use_object(object="mirror_1")')
+    assert world.pos == spot                    # it was in the right place already
+    run(world, 'look_at(target="mirror_1")')
+    assert "mirror" not in world.looking        # that only shows the thing on the wall
+
+
+def test_a_mirror_leaves_out_what_is_against_its_wall(world):
+    for text in ('type="sofa", at="north wall"', 'type="mirror", at="north wall"', 'type="clock", at=[2, 5]', 'type="floor_lamp", at=[-2, 4.75]', 'type="desk", at=[3.5, 4.6]',
+                 'type="vase", at="on desk_1"', 'type="bookcase", at=[-3.4, 4.8]', 'type="chair", at=[1.5, 2]', 'type="sign", at="south wall"'):
+        run(world, f"conjure_object({text})")
+    world.put_down()
+    assert world.items["sofa_1"].h < world.items["mirror_1"].z          # it fits underneath
+    run(world, 'use_object(object="mirror_1")')
+    against = {"sofa_1", "mirror_1", "clock_1", "bookcase_1"}
+    assert set(world.looking["hide"]) == against, world.describe()      # not lights, or something with things on it
+    assert world.y == pytest.approx(3.7, abs=0.31)
+
+
+def test_a_mirror_needs_room_in_front_of_it(world):
+    conjure(world, type="mirror", at="north wall")
+    conjure(world, type="sofa", at=[0, 3.2], facing="north")
+    run(world, 'use_object(object="sofa_1")')
+    assert run(world, 'use_object(object="mirror_1")') == "Looked into mirror_1." and not world.sitting
+    assert 0.7 <= 5 - world.y <= 3 and abs(world.x) <= 0.33 and not world.items["sofa_1"].contains(*world.pos, RADIUS - 0.01)
+    run(world, 'remove_object(object="sofa_1")')
+    run(world, "move(to=[0, 0])")
+    run(world, "test_block(at=[0, 3.6], size=[3, 2.6, 2])")
+    refuse(world, 'use_object(object="mirror_1")', "Can't get to the front of mirror_1", "block_1 in the way")
+    run(world, "clear_test_blocks()")
+    run(world, "test_block(at=[0, 4.4], size=[3, 0.2, 2])")           # it could stand behind this, but would only see its back
+    refuse(world, 'use_object(object="mirror_1")', "Can't get to the front of mirror_1")
+
+
+def test_even_the_tallest_mirror_hangs_above_the_floor(world):
+    mirror = conjure(world, type="looking glass", at="west wall", size=[1, 9])
+    assert mirror.kind == "mirror" and mirror.h == pytest.approx(2.4) and mirror.z == pytest.approx(0.2)
 
 
 @pytest.mark.parametrize("kind", SPECS)

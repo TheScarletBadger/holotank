@@ -15,17 +15,19 @@ class Spec:
     surface: bool = False     # can small things stand on it?
     small: bool = False       # can it stand on a surface?
     wall: bool = False        # hangs on a wall
+    hang: float = 1.65        # how high its centre is, if it does
     flat: bool = False        # lies on the floor and is walked over
     light: bool = False       # can be switched on and off
     reads: bool = False       # holds something to read
     paints: bool = False      # can be painted on
     writes: bool = False      # can be written on
+    mirrors: bool = False     # shows the robot itself
 
     @property
     def use(self):
         """What use_object does with it, if anything."""
         return ("sit" if self.seat else "switch on or off" if self.light else "read" if self.reads else "paint a picture" if self.paints
-                else "write on" if self.writes else None)
+                else "write on" if self.writes else "see yourself in" if self.mirrors else None)
 
 
 SPECS = {
@@ -48,6 +50,7 @@ SPECS = {
     "picture_frame": Spec(0.8, 0.04, 0.6, "walnut", wall=True),
     "sign": Spec(2.0, 0.04, 0.8, "cream", wall=True, writes=True),
     "clock": Spec(0.4, 0.05, 0.4, "teal", wall=True),
+    "mirror": Spec(0.8, 0.04, 1.2, "gold", wall=True, hang=1.4, mirrors=True),      # level with its face, and just clear of a sofa
     "canvas": Spec(0.9, 0.7, 1.5, "oak", paints=True),      # with the easel it stands on
 }
 BLOCK = Spec(1.0, 1.0, 1.0, "slate", front=False)  # the temporary test obstacle
@@ -58,7 +61,7 @@ ALIASES = {
     "couch": "sofa", "settee": "sofa", "bench": "sofa", "plant": "potted_plant", "pot_plant": "potted_plant",
     "lamp": "floor_lamp", "standing_lamp": "floor_lamp", "desk_lamp": "table_lamp", "spot_light": "spotlight",
     "shelf": "bookcase", "bookshelf": "bookcase", "shelves": "bookcase", "poem": "book", "carpet": "rug", "picture": "picture_frame",
-    "painting": "picture_frame", "easel": "canvas", "signboard": "sign", "notice": "sign", "wall_sign": "sign", "statue": "sculpture", "wall_clock": "clock", "dining_table": "table", "dining_chair": "chair",
+    "painting": "picture_frame", "easel": "canvas", "signboard": "sign", "notice": "sign", "wall_sign": "sign", "statue": "sculpture", "wall_clock": "clock", "wall_mirror": "mirror", "looking_glass": "mirror", "dining_table": "table", "dining_chair": "chair",
 }
 
 COLORS = {
@@ -78,7 +81,6 @@ SIZE_WORDS = {"small": 0.8, "medium": 1.0, "large": 1.25}
 SCULPTURE_HEIGHTS = {"small": 0.4, "medium": 1.0, "large": 1.8}
 SMALL = 0.5          # sculptures up to this high can stand on tables
 MAX_TEXT = 100       # characters on a sign
-HANG_HEIGHT = 1.65   # centre of things on walls
 MAX_LAMPS = 8        # the browser draws every light for real, so there is a limit
 MAX_SPOTLIGHTS = 6
 MAX_SCULPTURES = 20
