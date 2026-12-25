@@ -14,7 +14,7 @@ model that decides what to do.
 
 Note: Holotank is entirely vibe-coded I take no credit for it's code.
 
-## Example (Driving Model)
+## Example
 
 One run of 50 actions, starting from an empty room. The bot chose everything in it, drew the paintings and designed the majority of the 3D
 objects. The LLM here was Claude Opus 5.6; Creative abilities and directions vary widely by model.
