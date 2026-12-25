@@ -47,6 +47,10 @@ def offered(request):
     return {t["function"]["name"] for t in request["tools"]}
 
 
+JPEG = b"\xff\xd8 a picture \xff\xd9"
+PHOTO = "data:image/jpeg;base64," + base64.b64encode(JPEG).decode()
+
+
 class FakeModel:
     """An OpenAI-style server that gives these answers in turn, then waits to be asked no more.
     Requests to take stock are kept apart, in `stocks`. They get the answers in `thoughts` (None: no answer), then always the same one."""
@@ -88,6 +92,8 @@ async def quick_run(self, name, args):
     """Session.run without waiting for the robot's legs."""
     async with self.lock:
         try:
+            if name == "build_object":
+                args = {**args, "built": await self.build(args["code"])}
             finish = tools.start(self.world, name, args)
             while self.world.moving:
                 self.world.step(1 / 10)
@@ -311,7 +317,7 @@ def test_steps_that_walking_does(step):
 @pytest.mark.parametrize("step", [
     "Sit on the chair", "Go and sit on chair_1", "Go sit down", "Walk to the canvas and paint a picture", "Make a vase", "Put vase on table_1",
     "Then read a poem", "Turn on the lamp", "Turn the lamp off", "Move the sofa to the north wall", "Look at the sign", "Walk to the wall, then look at it",
-    "Rest on the sofa", "Erase chair_1", "Then get rid of the old rug", "Move sculpture_1 to the window", "Relocate the desk", "I will create a rug", "Paint waves on the floor around the chair", "Take a seat", "Write on the sign"])
+    "Rest on the sofa", "Erase chair_1", "Then get rid of the old rug", "Move creation_1 to the window", "Relocate the desk", "I will create a rug", "Paint waves on the floor around the chair", "Take a seat", "Write on the sign"])
 def test_steps_that_walking_does_not_do(step):
     assert not by_walking(step, {"to": [2, 2]})
     assert by_walking(step, {"face": "east"}) is (step == "Look at the sign" or "then look" in step)      # turning to it is a way of looking
@@ -393,7 +399,7 @@ def test_a_direction_can_be_left_out_by_hand(tmp_path, monkeypatch):
     live(tmp_path, monkeypatch, FakeModel(), steps)
     told = {s["function"]["name"]: s["function"]["parameters"] for s in ACTING}
     assert "facing" in told["conjure_object"]["required"] and "Every object needs one" in told["conjure_object"]["properties"]["facing"]["description"]
-    assert "facing" not in told["modify_object"]["required"] + told["create_sculpture"]["required"]
+    assert "facing" not in told["modify_object"]["required"] + told["create_object"]["required"]
 
 
 def test_a_failed_step_stops_the_ones_after_it(tmp_path, monkeypatch):
@@ -642,44 +648,172 @@ def test_the_robot_is_asked_for_a_picture_at_a_wall(tmp_path, monkeypatch):
     assert list(world.paint) == ["color_1", "stars_1"]
 
 
-CLAY = [{"name": "body", "shape": "ball", "width": 30, "color": "teal"}, {"name": "head", "shape": "ball", "width": 15, "on": "body", "where": "top", "color": "teal"}]
+SNOWMAN = "const g = new THREE.Group();\ng.add(snowball(30), snowball(20));\nreturn g;"
 
 
-def test_the_robot_is_asked_what_to_make_of_the_clay(tmp_path, monkeypatch):
-    model = FakeModel(plans(), says(call("create_sculpture", at=[0, 2], size="small"), call("move", face="east")),
-                      says(call("sculpt", title="Oops", about="A slip.", parts=[{"name": "a"}, {"name": "b", "on": "c"}])),
+async def workshop(ws, built, loose=()):
+    """Stands in for the browser page: carries out the code of objects. Code with OOPS in it has a mistake."""
+    async for message in ws:
+        message = json.loads(message.data)
+        if message["type"] == "build":
+            built.append(message["code"])
+            if "OOPS" in message["code"]:
+                await ws.send_json({"number": message["number"], "error": "ReferenceError: OOPS is not defined (line 2: OOPS)"})
+                continue
+            fixed = "fixed" in message["code"]
+            found = {"size": [30, 45 if fixed else 60, 30], "pieces": 2, "loose": [] if fixed else list(loose)}
+            await ws.send_json({"number": message["number"], "built": {**found, "size": [30, 0, 30]}, "picture": PHOTO})       # neither of
+            await ws.send_json({"number": message["number"], "built": found, "picture": "data:image/png;base64,AAAA"})         # these is right
+            await ws.send_json({"number": message["number"], "built": found, "picture": PHOTO})
+
+
+def creating(tmp_path, monkeypatch, model, steps, loose=(), **options):
+    """live(), with a browser page that builds what the robot designs. steps() also gets the list of code it was sent."""
+    built = []
+
+    async def inside(mind, client):
+        async with client.ws_connect("/ws") as ws:
+            page = asyncio.ensure_future(workshop(ws, built, loose))
+            try:
+                return await steps(mind, client, built)
+            finally:
+                page.cancel()
+    return live(tmp_path, monkeypatch, model, inside, **options)
+
+
+def test_the_robot_is_asked_what_to_create(tmp_path, monkeypatch):
+    hat = SNOWMAN.replace("return", "g.add(hat);\nreturn")
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2], size="small"), call("move", face="east")),
+                      says(call("design", title="Oops", about="A slip.", plan="Round.", code="const a = 1;\nOOPS")),
                       says(content="Let me think.", finish="length"),
-                      says(call("sculpt", title="Snowman", about="It is cold.", parts=CLAY), reasoning="Something round."),
-                      says(call("modify_sculpture", object="sculpture_1")),
-                      says(call("sculpt", title="Snowman", about="It has a hat.", parts=[{"name": "hat", "shape": "block", "width": 9, "on": "head", "color": "black"}], remove=[])),
-                      says(call("modify_sculpture", object="sculpture_1")), says(content='Like this: [{"name": "hat", "color": "red"}]'))
+                      says(call("design", title="Snowman", about="It is cold.", plan="Two balls, 60 cm in all.", code=SNOWMAN), reasoning=""),
+                      says(call("redesign_object", object="creation_1")), says(call("design", title="Snowman", about="It has a hat.", plan="A hat.", code=hat)),
+                      says(call("redesign_object", object="creation_1")), says(content=f"Like this:\n```js\n// red\n{hat}\n```"))
 
-    async def steps(mind, client):
+    async def steps(mind, client, built):
         async with client.ws_connect("/ws") as ws:
             mind.start()
             await until(lambda: len(model.asked) == 10)
             seen = [await ws.receive_json(timeout=3)]
-            while len([m for m in seen if m.get("sculpting") == "sculpting"]) < 4 or seen[-1].get("sculpting") != "":
+            while len([m for m in seen if m.get("creating") == "creating"]) < 4 or seen[-1].get("creating") != "":
                 seen.append(await ws.receive_json(timeout=3))
-        return {m["sculpting"] for m in seen if m["type"] == "mind"}, deeds(mind), mind.session.world
-    seen, entries, world = live(tmp_path, monkeypatch, model, steps)
-    assert [offered(r) == {"sculpt"} for r in model.asked] == [False, False, True, True, True, False, True, False, True, False]
+        return {m["creating"] for m in seen if m["type"] == "mind"}, deeds(mind), mind.session.world, built
+    seen, entries, world, built = creating(tmp_path, monkeypatch, model, steps)
+    assert [offered(r) == {"design"} for r in model.asked] == [False, False, True, True, True, False, True, False, True, False]
     first, second, third, _, again = (model.asked[i]["messages"] for i in (2, 3, 4, 5, 6))
-    assert first[0]["content"].endswith("What becomes of it is up to you.") and "WHAT YOU CAN MAKE" not in first[0]["content"]
-    assert "YOU ARE AT sculpture_1, a lump of clay, with both hands on it. Only the parts you list will exist" in first[1]["content"]
-    assert 'Your last try didn\'t work. "b" is attached to "c", but no part has that name.' in second[1]["content"]
-    assert third[1]["content"].endswith("You ran out of room. Use fewer parts.")
-    assert "YOU ARE AT sculpture_1, your sculpture 'Snowman'" in again[1]["content"] and '"name": "head"' in again[1]["content"]
-    needed = [model.asked[i]["tools"][0]["function"]["parameters"]["properties"] for i in (2, 6)]
-    assert "remove" not in needed[0] and "remove" in needed[1]
+    assert first[0]["content"].endswith("What it is, is up to you.") and "WHAT YOU CAN MAKE" not in first[0]["content"]
+    assert first[1]["content"].endswith("YOU ARE CREATING creation_1, which is still an empty grid.")
+    assert "The code you wrote, to make 'Oops' of it, didn't work. ReferenceError: OOPS is not defined (line 2: OOPS)\nPut that right" in second[1]["content"]
+    assert second[1]["content"].endswith("The code you wrote:\nconst a = 1;\nOOPS")
+    assert third[1]["content"].endswith("which is still an empty grid.\nYour last try didn't work. You ran out of room. Write shorter code.")
+    assert "YOU ARE REDESIGNING creation_1, an object of your own design, 'Snowman'." in again[1]["content"] and again[1]["content"].endswith("The code now:\n" + SNOWMAN)
     made = entries[1]["actions"]
-    assert made[0]["result"].startswith('Sculpted "Snowman", sculpture_1.') and made[1]["result"].startswith("Turned")
-    assert made[0]["sculpture"]["parts"] == ["body", "head"] and len(made[0]["sculpture"]["form"]["shapes"]) == 2 and made[0]["reasoning"] == "Something round."
+    assert made[0]["result"].startswith('Created "Snowman", creation_1.') and "stepped back" not in made[0]["result"] and made[1]["result"].startswith("Turned")
+    assert made[0]["creation"] == {"title": "Snowman", "about": "It is cold", "code": SNOWMAN} and made[0]["reasoning"] == "Two balls, 60 cm in all."
     memory = model.asked[5]["messages"][1]["content"]
-    assert "It shows: It is cold" in memory and '"shapes"' not in memory and "width" not in memory
-    assert "added hat" in entries[2]["actions"][0]["result"] and "changed hat" in entries[3]["actions"][0]["result"]
-    assert world.items["sculpture_1"].parts[-1]["color"] == "red" and world.items["sculpture_1"].about == "It has a hat"
-    assert seen == {"composing", "sculpting", ""} and world.gesture is None and not world.sculpting
+    assert "It is: It is cold" in memory and "THREE" not in memory
+    assert all(entry["actions"][0]["result"].startswith('Redesigned "Snowman", creation_1. It is') for entry in entries[2:4])
+    assert world.items["creation_1"].code == f"// red\n{hat}\n" and world.items["creation_1"].about == "It has a hat"
+    assert built == ["const a = 1;\nOOPS", SNOWMAN, hat, f"// red\n{hat}\n"]
+    assert seen == {"composing", "creating", ""} and world.gesture is None and not world.creating
+
+
+def test_the_robot_steps_back_to_look_at_its_creation(tmp_path, monkeypatch):
+    better = "// fixed\n" + SNOWMAN
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2], size="small")), says(call("design", title="Snowman", about="It is cold.", plan="Balls.", code=SNOWMAN)),
+                      says(call("step_back", problems=["The head is  too small.", "", "It has no nose"])),
+                      says(call("design", title="Other", about="Else.", plan="Bigger.", code="OOPS")), says(call("design", title="Other", about="Else.", plan="Bigger.", code=better)),
+                      says(call("redesign_object", object="creation_1")), says(call("design", title="Snowman", about="Same.", plan="", code=SNOWMAN + "\n// more")),
+                      says(call("step_back", problems=[])), says(call("wait")))
+
+    async def steps(mind, client, built):
+        mind.start()
+        await until(lambda: len(model.asked) == 11)
+        return deeds(mind), mind.session.world.items["creation_1"], built
+    entries, item, built = creating(tmp_path, monkeypatch, model, steps, loose=['"nose" at (0, 50, 30)'], sees=True)
+    assert [sorted(offered(r))[0] for r in model.asked[2:9]] == ["design", "step_back", "design", "design", "conjure_object", "design", "step_back"]
+    text, image = model.asked[3]["messages"][1]["content"]
+    assert text["text"] == ("YOU STEP BACK from creation_1, an object of your own design, 'Snowman', and look at it, from the front left and beside that from the front. It should be: "
+                            'It is cold.\nThis touches nothing else, so it floats: "nose" at (0, 50, 30).') and image["image_url"]["url"] == PHOTO
+    fix, retry = (model.asked[i]["messages"][1]["content"] for i in (4, 5))
+    assert "you saw this:\n- The head is too small.\n- It has no nose\nPut that right" in fix and fix.endswith("The code now:\n" + SNOWMAN)      # only words, no picture
+    assert "OOPS is not defined" in retry and retry.endswith("The code you wrote:\nOOPS")
+    first, second = entries[1]["actions"][0], entries[2]["actions"][0]
+    assert first["result"].startswith('Created "Snowman", creation_1. It is') and first["ok"]
+    assert first["result"].endswith("You stepped back to look at it and put this right: The head is too small; It has no nose.")
+    assert first["problems"] == ["The head is too small.", "It has no nose"] and first["creation"] == {"title": "Snowman", "about": "It is cold", "code": better}
+    assert "0.4 m high" in first["result"]        # as high as before, though the code makes it lower
+    assert "stepped back" not in second["result"] and "problems" not in second and item.code == SNOWMAN + "\n// more" and len(built) == 4
+
+
+def test_a_robot_that_cannot_see_puts_right_what_floats(tmp_path, monkeypatch):
+    better = "// fixed\n" + SNOWMAN
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2])), says(call("design", title="Snowman", about="It is cold.", plan="Balls.", code=SNOWMAN)),
+                      says(call("design", title="Snowman", about="It is cold.", plan="", code=better)), says(call("wait")))
+
+    async def steps(mind, client, built):
+        mind.start()
+        await until(lambda: len(model.asked) == 5)
+        return deeds(mind)[1]["actions"][0]
+    action = creating(tmp_path / "a", monkeypatch, model, steps, loose=["a SphereGeometry at (0, 90, 0)"])
+    assert "- This touches nothing else, so it floats: a SphereGeometry at (0, 90, 0)\nPut" in model.asked[3]["messages"][1]["content"]
+    assert action["creation"]["code"] == better and action["result"].endswith("floats: a SphereGeometry at (0, 90, 0).")
+    # If nothing better comes of it, what it had stays.
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2])), says(call("design", title="Snowman", about="It is cold.", plan="Balls.", code=SNOWMAN)),
+                      *(says(call("design", title="Snowman", about="", plan="", code="OOPS")) for _ in range(2)), says(call("wait")))
+
+    async def stuck(mind, client, built):
+        mind.start()
+        await until(lambda: len(model.asked) == 6)
+        return deeds(mind)[1]["actions"][0]
+    action = creating(tmp_path / "b", monkeypatch, model, stuck, loose=["a SphereGeometry at (0, 90, 0)"])
+    assert action["ok"] and action["creation"]["code"] == SNOWMAN and "stepped back" not in action["result"] and "problems" not in action
+
+
+def test_pausing_while_it_judges_its_creation_keeps_it(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2])), says(call("design", title="Snowman", about="It is cold.", plan="Balls.", code=SNOWMAN)))
+
+    async def steps(mind, client, built):
+        mind.start()
+        await until(lambda: len(model.asked) == 4)
+        assert offered(model.asked[3]) == {"step_back"}
+        await mind.pause()
+        await until(lambda: mind.idle)
+        return deeds(mind)[1]["actions"][0], mind.status(), mind.session.world
+    action, status, world = creating(tmp_path, monkeypatch, model, steps, sees=True)
+    assert action["ok"] and action["result"].startswith('Created "Snowman"') and world.items["creation_1"].code == SNOWMAN
+    assert status["creating"] == "" and world.gesture is None
+
+
+def test_creating_needs_a_page_to_do_it_in(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2])), says(call("wait")))
+
+    async def steps(mind, client):
+        mind.start()
+        await until(lambda: len(model.asked) == 3)
+        await mind.pause()
+        await until(lambda: mind.idle)
+        reply = await (await client.post("/api/command", json={"tool": "create_object", "args": {"at": [0, 2]}})).json()
+        await until(lambda: not mind.background)
+        return deeds(mind), reply, mind.session.world
+    entries, reply, world = live(tmp_path, monkeypatch, model, steps)
+    assert entries[1]["actions"][0]["result"] == minds.NO_WORKSHOP and entries[1]["actions"][0]["ok"] is False
+    assert reply["ok"] and entries[-1]["actions"][0]["result"] == minds.NO_WORKSHOP and not world.items["creation_1"].designed and len(model.asked) == 3
+
+
+def test_an_older_creation_is_made_anew_when_it_is_changed(tmp_path, monkeypatch):
+    model = FakeModel(says(call("design", title="Ball", about="Rounder.", plan="", code=SNOWMAN)))
+
+    async def steps(mind, client, built):
+        part = {"name": "a", "shape": "ball", "width": 60, "height": 60, "depth": 60, "color": "red"}
+        mind.session.world.put(tools.Item("creation_1", "creation", 0, 2, 0.6, 0.6, 0.6, parts=[part], title="Ball"))
+        await client.post("/api/command", json={"tool": "redesign_object", "args": {"object": "creation_1"}})
+        await until(lambda: len(model.asked) == 1 and not mind.background)
+        return mind.session.world.items["creation_1"]
+    item = creating(tmp_path, monkeypatch, model, steps)
+    asked = model.asked[0]["messages"][1]["content"]
+    assert "an object of your own design, 'Ball'. It is made of simple shapes that melt together. Make it anew in code" in asked and '"shape": "ball"' in asked
+    assert item.code == SNOWMAN and item.parts is None and item.h == pytest.approx(0.6)
 
 
 def test_the_robot_is_asked_what_a_sign_says(tmp_path, monkeypatch):
@@ -716,7 +850,6 @@ def test_what_is_written_by_hand_in_the_meantime_stays(tmp_path, monkeypatch):
     assert text == "Yours" and "changed by someone else" in result
 
 
-JPEG = b"\xff\xd8 a picture \xff\xd9"
 
 
 async def eyes(ws, seen, answer=JPEG):
@@ -728,6 +861,8 @@ async def eyes(ws, seen, answer=JPEG):
             await ws.send_str("not json")
             await ws.send_json({"number": message["number"], "picture": "data:image/png;base64,AAAA"})      # neither of these is a picture
             await ws.send_json({"number": message["number"], "picture": "data:image/jpeg;base64," + base64.b64encode(answer).decode()})
+        elif message["type"] == "build":
+            await ws.send_json({"number": message["number"], "built": {"size": [30, 30, 30], "pieces": 1, "loose": []}, "picture": PHOTO})
 
 
 def test_the_robot_sees_what_it_looks_at(tmp_path, monkeypatch):
@@ -795,26 +930,25 @@ def test_the_robot_sees_itself_in_a_mirror(tmp_path, monkeypatch):
 
 
 def test_the_robot_knows_its_own_work_when_it_looks_at_it(tmp_path, monkeypatch):
-    shape = {"name": "a", "shape": "ball", "width": 30, "color": "red"}
     model = FakeModel(*(says(call("notice", noticed="Nice.")) for _ in range(3)))
 
     async def steps(mind, client):
         async with client.ws_connect("/ws") as ws:
             page = asyncio.ensure_future(eyes(ws, []))
-            for tool, args in (("create_sculpture", {"at": [0, 2], "size": "medium"}), ("shape_sculpture", {"object": "sculpture_1", "title": "Rock</div>", "parts": [shape]}),
+            for tool, args in (("create_object", {"at": [0, 2], "size": "medium"}), ("build_object", {"object": "creation_1", "title": "Rock</div>", "code": SNOWMAN}),
                                ("paint_drawing", {"surface": "north wall", "picture": "<svg viewBox='0 0 4 3'><rect width='4' height='3'/></svg>", "title": "Dusk</div>"}),
                                ("conjure_object", {"type": "vase", "at": [2, 2]})):
                 assert (await mind.session.run(tool, args))["ok"]
-            for n, target in enumerate(("sculpture_1", "north wall", "vase_1", "dusk_1")):
+            for n, target in enumerate(("creation_1", "north wall", "vase_1", "dusk_1")):
                 await client.post("/api/command", json={"tool": "look_at", "args": {"target": target}})
                 await until(lambda: len(model.asked) == n + 1)
                 await until(lambda: not mind.looking or not model.answers)
             page.cancel()
     live(tmp_path, monkeypatch, model, steps, sees=True)
     looked = [e["actions"][0]["result"] for e in Journal(tmp_path / "log.jsonl").entries if e["kind"] == "turn"]
-    assert looked[0] == "Looked at sculpture_1." and looked[3].startswith("Looked at dusk_1, after stepping back to [")
+    assert looked[0] == "Looked at creation_1." and looked[3].startswith("Looked at dusk_1, after stepping back to [")
     first = [r["messages"][1]["content"][0]["text"].split("\n")[0] for r in model.asked]
-    assert first == ['YOU ARE LOOKING AT sculpture_1, your own sculpture "Rock"', "YOU ARE LOOKING AT the north wall", "YOU ARE LOOKING AT vase_1, sky blue vase",
+    assert first == ['YOU ARE LOOKING AT creation_1, your own creation "Rock"', "YOU ARE LOOKING AT the north wall", "YOU ARE LOOKING AT vase_1, sky blue vase",
                      'YOU ARE LOOKING AT dusk_1, your own drawing "Dusk" on the north wall']
 
 
@@ -846,23 +980,23 @@ def test_only_the_latest_pictures_are_kept(tmp_path, monkeypatch):
     assert [f.name for f in mind.views.iterdir()] == ["mine.jpg"]
 
 
-def test_clay_that_comes_to_nothing_can_be_tried_again(tmp_path, monkeypatch):
-    model = FakeModel(plans(), says(call("create_sculpture", at=[0, 2], size="small"), call("wait", seconds=1)), *(says(content="Hm.") for _ in range(3)))
+def test_a_grid_that_comes_to_nothing_can_be_tried_again(tmp_path, monkeypatch):
+    model = FakeModel(plans(), says(call("create_object", at=[0, 2], size="small"), call("wait", seconds=1)), *(says(content="Hm.") for _ in range(3)))
 
-    async def steps(mind, client):
+    async def steps(mind, client, built):
         mind.start()
         await until(lambda: len(model.asked) == 6)
         await mind.pause()
         await until(lambda: mind.idle)
-        model.answers = [says(call("sculpt", title="Late", about="At last.", parts=CLAY))]
-        reply = await (await client.post("/api/command", json={"text": 'modify_sculpture(object="sculpture_1")'})).json()
-        assert "sculpture" not in reply
+        model.answers = [says(call("design", title="Late", about="At last.", plan="", code=SNOWMAN))]
+        reply = await (await client.post("/api/command", json={"text": 'redesign_object(object="creation_1")'})).json()
+        assert "creation" not in reply
         await until(lambda: len(model.asked) == 7 and not mind.background)
         return deeds(mind)
-    entries = live(tmp_path, monkeypatch, model, steps)
+    entries = creating(tmp_path, monkeypatch, model, steps)
     assert len(entries[1]["actions"]) == 1 and entries[1]["actions"][0]["ok"] is False
-    assert "sculpture_1 is unchanged, because none of your 3 tries worked. There were no parts in your answer. Use modify_sculpture" in entries[1]["actions"][0]["result"]
-    assert entries[-1]["by_hand"] and entries[-1]["actions"][0]["sculpture"]["title"] == "Late"
+    assert "creation_1 is unchanged, because none of your 3 tries worked. There was no code in your answer. Use redesign_object" in entries[1]["actions"][0]["result"]
+    assert entries[-1]["by_hand"] and entries[-1]["actions"][0]["creation"]["title"] == "Late"
 
 
 def test_the_model_is_told_everything_it_can_make():
@@ -870,17 +1004,18 @@ def test_the_model_is_told_everything_it_can_make():
         line = next(line for line in options().splitlines()[1:] if re.search(rf"\b{kind}\b", line))
         assert bool(spec.use) != line.startswith(("Put small", "Show a", "Only to"))
         assert options().count(f" {kind}") == 1 + sum(f" {kind}" in f" {k}" and k != kind for k in SPECS)
-    assert options().endswith("with create_sculpture") and "with paint_mural\n" in options()
+    assert options().endswith("with create_object") and "with paint_mural\n" in options()
     assert options() in SYSTEM and options() not in READING and options() not in PAINTER
 
 
 def test_the_robot_is_told_it_can_change_what_is_there():
-    everything = "you can move, change or erase anything in it, your own sculptures and paintings included"
+    everything = "you can move, change or erase anything in it, your own creations and paintings included"
     for text in (SYSTEM, SEEING, STOCK, READING, LOOKING, MIRROR, PAINTER, SIGNWRITER):
         assert everything in " ".join(text.split())
     told = {t["function"]["name"]: t["function"]["description"] for t in ACTING}
-    assert "sculpture" in told["modify_object"] and "sculpture" in told["remove_object"] and "picture you painted" in told["remove_paint"]
-    assert "erase one sculpture" in json.dumps(PLANNING)
+    assert "your own creations included" in told["modify_object"] and "your own creations included" in told["remove_object"] and "picture you painted" in told["remove_paint"]
+    assert "create one of your own design, move, change or erase one that is there" in json.dumps(PLANNING)
+    assert "any solid object you want" in told["create_object"] and "create any solid object you want" in " ".join(SYSTEM.split())
 
 
 def test_a_long_personality_still_fits_the_context(tmp_path):
@@ -1273,13 +1408,13 @@ def test_ollama():
     async def steps(connection):
         models = await connection.models()
         await connection.prepare(lambda text: None)
-        return models, connection.sees and await connection.chat("s", "m", ACTING, 0.7, 2000, JPEG)
+        return models, connection.sees and await connection.chat("s", "m", ACTING, 0.7, 2000, JPEG), (await connection.chat("s", "m", ACTING, 0.7, 2000, think=False)).calls
 
-    models, reply = with_fake([web.get("/api/tags", tags), web.get("/api/ps", ps), web.post("/api/show", shown), web.post("/api/chat", chat)],
+    models, reply, _ = with_fake([web.get("/api/tags", tags), web.get("/api/ps", ps), web.post("/api/show", shown), web.post("/api/chat", chat)],
                               "ollama", {"model": "example:latest", "gpu": 0.5}, steps)
     assert models == [{"id": "example:latest", "name": "example:latest", "loaded": False, "size": 8, "max_context": 131072, "tools": True, "sees": True, "quant": "Q4_0"}]
     assert reply.calls == [("wait", {"seconds": 2})] and reply.reasoning == "Hm." and reply.prompt_tokens == 900
-    assert asked[1]["options"] == {"num_ctx": 8192, "num_gpu": 24, "temperature": 0.7, "num_predict": 2000} and asked[1]["think"] is True
+    assert asked[1]["options"] == {"num_ctx": 8192, "num_gpu": 24, "temperature": 0.7, "num_predict": 2000} and asked[1]["think"] is True and asked[2]["think"] is False
     assert asked[1]["messages"][1] == {"role": "user", "content": "m", "images": [base64.b64encode(JPEG).decode()]}
 
 
@@ -1321,6 +1456,22 @@ class FakeToolkit:
                 toolkit.memory[model] = toolkit.copy(model, config["contextLength"], config["gpu"]["ratio"])
                 return toolkit.memory[model]
         return Client()
+
+
+@pytest.mark.parametrize("kind,knows", [("lmstudio", True), ("lmstudio", False), ("openai", True)])
+def test_a_model_can_be_asked_to_answer_at_once(kind, knows):
+    asked = []
+
+    async def chat(request):
+        asked.append(await request.json())
+        if "reasoning_effort" in asked[-1] and not knows:
+            return web.json_response({"error": "no such setting"}, status=400)
+        return web.json_response({"choices": [{"message": {"content": "Hi."}, "finish_reason": "stop"}]})
+
+    async def steps(connection):
+        return [(await connection.chat("s", "m", ACTING, 0.7, 2000, think=think)).text for think in (True, False)]
+    assert with_fake([web.post("/v1/chat/completions", chat)], kind, {"model": "example"}, steps) == ["Hi.", "Hi."]
+    assert [r.get("reasoning_effort") for r in asked] == {"openai": [None, None], "lmstudio": [None, "none"] if knows else [None, "none", None]}[kind]
 
 
 @pytest.mark.parametrize("loaded,did", [

@@ -51,6 +51,7 @@ def split_thinking(text):
 class OpenAI:
     """Any server with /v1/chat/completions. Context length and GPU use can't be set from here."""
     kind = "openai"
+    at_once = {}        # what to add to a request to have it answered without reasoning first
 
     def __init__(self, http, options):
         self.http, self.options = http, options
@@ -95,13 +96,18 @@ class OpenAI:
         if not self.model:
             raise ConnectionProblem("Choose a model in the settings first.", True)
 
-    async def chat(self, system, message, tools, temperature, limit, picture=None):
-        """Ask the model. A picture is given as the bytes of a JPEG."""
-        body = self.body(system, message, tools, temperature, limit)
+    async def chat(self, system, message, tools, temperature, limit, picture=None, think=True):
+        """Ask the model. A picture is given as the bytes of a JPEG. Without `think` a model that reasons first is asked not to."""
+        body = self.body(system, message, tools, temperature, limit) | ({} if think else self.at_once)
         if picture:
             url = f"data:image/jpeg;base64,{base64.b64encode(picture).decode()}"
             body["messages"][-1]["content"] = [{"type": "text", "text": message}, {"type": "image_url", "image_url": {"url": url}}]
-        data = await self.call("/v1/chat/completions", body, WAIT)
+        try:
+            data = await self.call("/v1/chat/completions", body, WAIT)
+        except ConnectionProblem as problem:
+            if think or not self.at_once or not problem.lasting:
+                raise
+            data = await self.call("/v1/chat/completions", {k: v for k, v in body.items() if k not in self.at_once}, WAIT)     # it may not know the setting
         try:
             choice, usage = data["choices"][0], data.get("usage") or {}
             answer = choice["message"]
@@ -120,6 +126,7 @@ class OpenAI:
 class LMStudio(OpenAI):
     """Models are listed over LM Studio's web API and loaded with its own toolkit, the only way to set GPU offload."""
     kind = "lmstudio"
+    at_once = {"reasoning_effort": "none"}
     instance = None
 
     async def models(self):
@@ -214,13 +221,13 @@ class Ollama(OpenAI):
             options["num_gpu"] = round(self.options["gpu"] * (self.layers + 1))
         return options
 
-    async def chat(self, system, message, tools, temperature, limit, picture=None):
+    async def chat(self, system, message, tools, temperature, limit, picture=None, think=True):
         body = super().body(system, message, tools, temperature, limit)
         del body["temperature"]
         if picture:
             body["messages"][-1]["images"] = [base64.b64encode(picture).decode()]
         data = await self.call("/api/chat", body | {
-            "stream": False, **({"think": True} if self.thinks else {}),
+            "stream": False, **({"think": think} if self.thinks else {}),
             "options": self.running() | {"temperature": temperature, "num_predict": limit}}, WAIT)
         answer = data.get("message") or {}
         text, inline = split_thinking(answer.get("content") or "")

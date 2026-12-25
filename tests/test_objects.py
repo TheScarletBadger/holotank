@@ -133,7 +133,7 @@ def test_refusals_explain_and_suggest(world):
     conjure(world, type="table", at=[2, 2], size=[2.6, 1.6])
     refuse(world, 'conjure_object(type="sofa", at=[2, 2], size="large")', "table_1 is in the way", "nearest spot that works is [")
     refuse(world, 'conjure_object(type="sofa", at="on table_1")', "can't stand on table_1")
-    refuse(world, 'conjure_object(type="dragon")', "no object type", "armchair")
+    refuse(world, 'conjure_object(type="dragon")', "no ready-made object", "armchair", "create_object")
     refuse(world, 'conjure_object(type="sofa", color="plaid")', "no colour", "teal")
     refuse(world, 'conjure_object(type="sofa", size=[9])', "width 0.95 to 3.80")
     refuse(world, 'conjure_object(type="clock", at="east wall", size=[1, 1, 1])', "[width, height]")

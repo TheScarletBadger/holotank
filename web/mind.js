@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { portrait } from '/sculpt.js';
+import { portrait } from '/creation.js';
 
 const $ = id => document.getElementById(id);
 
@@ -35,8 +35,8 @@ export class Bubble {
     this.head = new THREE.Vector3();
   }
 
-  show({ state, reading, looking, painting, writing, sculpting, bubble }) {
-    this.busy = state === 'reflecting' || state === 'planning' || reading || looking || [painting, writing, sculpting].includes('composing');
+  show({ state, reading, looking, painting, writing, creating, bubble }) {
+    this.busy = state === 'reflecting' || state === 'planning' || reading || looking || [painting, writing, creating].includes('composing');
     const id = bubble?.id ?? null;
     if (id === this.latest) return;
     // Something that was already there when the page opened is not news.
@@ -142,14 +142,19 @@ function seen(name, of) {
   return box;
 }
 
-/** One of the robot's sculptures. The picture is only made once someone wants to see it. */
-function sculpted(sculpture) {
-  const box = make('figure', 'sculpted'), image = make('img');
-  image.alt = sculpture.about || sculpture.title || '';
+/** One of the robot's own designs. The picture is only made once someone wants to see it. */
+function created(creation) {
+  const box = make('figure', 'created'), image = make('img');
+  image.alt = creation.about || creation.title || '';
   box.append(image);
-  if (sculpture.about) box.append(make('figcaption', '', sculpture.about));
-  box.fill = () => {
-    if (!image.src) image.src = sculpture.portrait ??= portrait(sculpture.form);
+  if (creation.about) box.append(make('figcaption', '', creation.about));
+  box.fill = async () => {
+    if (image.src) return;
+    try {
+      image.src = await (creation.portrait ??= portrait(creation.form ?? { code: creation.code }));
+    } catch {
+      image.remove();       // the 3D library can't be reached
+    }
   };
   return box;
 }
@@ -172,7 +177,7 @@ function draw(entry) {
   const box = make('article', 'turn');
   const actions = entry.actions.length ? entry.actions : [{ result: entry.said || entry.thought || 'Did nothing', ok: true }];
   actions.forEach((action, i) => {
-    const { poem, thought, painting, sign, sculpture, view } = action;
+    const { poem, thought, painting, sign, creation, view } = action;
     if (thought && !poem && !view) box.append(make('p', 'thought', thought));       // from before the robot made plans
     const finished = action.tool === 'finish_plan' && action.ok;
     const kind = finished ? 'finished' : action.ok === false ? 'failed' : action.ok ? 'done' : 'busy';
@@ -180,8 +185,9 @@ function draw(entry) {
     const more = i ? [] : [['Reasoning', entry.reasoning]];
     if (painting) more.unshift([painting.title ?? 'Painting', painted(painting)], ['Reasoning while painting', action.reasoning]);
     if (sign) more.unshift(['Reasoning while writing', action.reasoning]);
-    if (sculpture) {
-      more.unshift([sculpture.title ?? 'Sculpture', sculpted(sculpture)], ['Parts', sculpture.parts.join(', ')], ['Reasoning while sculpting', action.reasoning]);
+    if (creation) {
+      more.unshift([creation.title ?? 'Creation', created(creation)], ['Parts', creation.parts?.join(', ')],      // older ones are made of parts
+        ['What it put right when it stepped back', action.problems?.join('\n')], ['Reasoning while designing', action.reasoning], ['Code', creation.code && make('pre', '', creation.code)]);
     }
     if (poem) more.unshift([`${poem.title}, by ${poem.author}`, poem.text]);
     box.append(opening(`action ${kind}`, text, more, action.tool ? call(action) : ''));
@@ -248,7 +254,7 @@ function showContext(context) {
 
 export function showMind(mind) {
   running = mind.running;
-  const doing = mind.reading ? 'Reading' : mind.looking ? 'Looking' : mind.painting ? 'Painting' : mind.writing ? 'Writing' : mind.sculpting ? 'Sculpting' : '';
+  const doing = mind.reading ? 'Reading' : mind.looking ? 'Looking' : mind.painting ? 'Painting' : mind.writing ? 'Writing' : mind.creating ? 'Creating' : '';
   const winding = !running && !doing && mind.state !== 'paused' && mind.state !== 'loading';
   $('run').textContent = running ? 'Pause' : 'Start';
   $('run').classList.toggle('quiet-button', running);

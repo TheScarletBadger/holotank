@@ -1,34 +1,23 @@
-"""Sculptures: lists of parts, each attached to another in plain words, turned into shapes with positions.
+"""What the robot created before it could write code: lists of parts, each attached to another in plain words, turned into shapes
+with positions. web/creation.js melts the shapes together and draws them. Newer creations are code, see web/model.js.
 
-Language models are poor at working out coordinates but good at saying that an ear goes on the top left of a head. So they
-say that, and the geometry is done here. web/sculpt.js melts the shapes together and draws them.
-
-Shapes are in centimetres, as you look at the front of the sculpture: x to the right, y up and z towards you.
+Shapes are in centimetres, as you look at the front of the creation: x to the right, y up and z towards you.
 """
-import json
 import math
 import re
 
 from .catalogue import COLORS
 from .world import ToolError
 
-SHAPES = ("ball", "block", "limb", "flat")
 SIZES = ("width", "height", "depth", "length", "thick", "tip")
-MAX_PARTS = 40
-LARGEST = 400.0         # cm, for one part. The whole sculpture is scaled to fit afterwards
 THINNEST = 0.012        # of the longest side. Anything thinner would fall between the browser's sampling points
-WIDEST = 1.25           # how wide or deep a sculpture may be, compared to the height that was asked for
+WIDEST = 1.25           # how wide or deep a creation may be, compared to the height that was asked for
 
-ALIASES = {"sphere": "ball", "egg": "ball", "ellipsoid": "ball", "oval": "ball", "round": "ball",
-           "box": "block", "cube": "block", "cuboid": "block", "slab": "block",
-           "rod": "limb", "cylinder": "limb", "cone": "limb", "tube": "limb", "capsule": "limb", "stick": "limb", "pole": "limb",
-           "leaf": "flat", "wing": "flat", "fin": "flat", "plate": "flat", "disc": "flat", "disk": "flat", "petal": "flat"}
 DIRECTIONS = {name: way for way, names in {
     (0, 1, 0): "top up upper upward upwards above over", (0, -1, 0): "bottom down lower downward downwards below under underneath",
     (0, 0, 1): "front forward forwards ahead", (0, 0, -1): "back backward backwards rear behind",
     (-1, 0, 0): "left", (1, 0, 0): "right"}.items() for name in names.split()}
 TIP, MIDDLE, START = {"tip", "end"}, {"middle", "halfway", "centre", "center"}, {"start", "base", "root"}
-NOWHERE = {"", "none", "null", "nothing", "ground", "floor", "n/a"}
 INSET = 0.74            # how far towards the edges of a block "front left" is
 
 
@@ -52,15 +41,6 @@ def unit(v, otherwise=(0.0, 1.0, 0.0)):
     return tuple(p / size for p in v) if size > 1e-6 else otherwise
 
 
-def number(value):
-    """A size above zero, or None. Models put 0 where a size doesn't apply."""
-    try:
-        value = float(value)
-    except (TypeError, ValueError):
-        return None
-    return min(max(value, 0.5), LARGEST) if math.isfinite(value) and value > 0 else None
-
-
 def words(text):
     return re.findall(r"[a-z]+", str(text or "").lower())
 
@@ -69,10 +49,6 @@ def way(text):
     """The direction some words mean, not yet made one long. (0, 0, 0) if they mean none."""
     found = {DIRECTIONS[w] for w in words(text) if w in DIRECTIONS}
     return tuple(float(sum(axis)) for axis in zip(*found)) if found else (0.0, 0.0, 0.0)
-
-
-def key(name):
-    return " ".join(re.findall(r"[a-z0-9]+", str(name or "").lower()))
 
 
 def shade(value):
@@ -92,114 +68,6 @@ def shade(value):
     elif re.search("light|pale|soft", text):
         parts = [round(p + (255 - p) * 0.45) for p in parts]
     return "#" + "".join(f"{p:02x}" for p in parts)
-
-
-# ---- the list of parts ---------------------------------------------------------------------
-
-
-def read_parts(parts):
-    """The parts as given, with only what is known about, and nothing that says nothing."""
-    if isinstance(parts, str):
-        try:
-            parts = json.loads(parts)
-        except ValueError:
-            raise ToolError("parts could not be read. It must be a list of parts.") from None
-    if isinstance(parts, dict):
-        parts = [parts]
-    if parts is None:
-        return []
-    if not isinstance(parts, (list, tuple)) or not all(isinstance(p, dict) for p in parts):
-        raise ToolError('parts must be a list, such as [{"name": "body", "shape": "ball", "width": 40, "height": 30, "depth": 60, "color": "orange"}].')
-    result = []
-    for n, given in enumerate(parts, 1):
-        part = {"name": " ".join(str(given.get("name") or f"part {n}").split())[:40]}
-        shape = key(given.get("shape"))
-        shape = ALIASES.get(shape, shape)
-        if shape and shape not in SHAPES:
-            raise ToolError(f'"{part["name"]}" has the shape "{given["shape"]}". Shapes: {", ".join(SHAPES)}.')
-        if shape:
-            part["shape"] = shape
-        part |= {k: size for k in SIZES if (size := number(given.get(k)))}
-        if key(given.get("on")) not in NOWHERE:
-            part["on"] = " ".join(str(given["on"]).split())
-        part |= {k: text for k in ("where", "points", "faces") if (text := " ".join(words(given.get(k)))) not in NOWHERE}
-        if given.get("color"):
-            shade(given["color"])       # complain now if there is no such colour
-            part["color"] = " ".join(str(given["color"]).split())
-        if given.get("mirror") is not None:
-            part["mirror"] = str(given["mirror"]).lower() == "true"
-        result.append(part)
-    return result
-
-
-def complete(parts):
-    """Fill in what a list of parts leaves out, so that every part has its own name, a shape, a colour and a place to go."""
-    if not parts:
-        raise ToolError("There are no parts. List every part the sculpture needs.")
-    if len(parts) > MAX_PARTS:
-        raise ToolError(f"That is {len(parts)} parts, and the most is {MAX_PARTS}. Use mirror for pairs, or fewer parts.")
-    names, result = {}, []
-    for part in parts:
-        name, n = part["name"], 1
-        while key(name) in names:
-            n += 1
-            name = f"{part['name']} {n}"
-        names[key(name)] = name
-        result.append({**part, "name": name, "shape": part.get("shape") or ("limb" if part.get("length") else "ball")})
-    main = next((p for p in result if "on" not in p), None)
-    if main is None and key(result[0]["on"]) not in names:
-        main = result[0]
-        del main["on"]
-    for part in result:
-        if part is main:
-            continue
-        on = part.get("on", main and main["name"])
-        if key(on) not in names:
-            raise ToolError(f'"{part["name"]}" is attached to "{on}", but no part has that name. Parts: {", ".join(names.values())}.')
-        part["on"] = names[key(on)]
-    colors = {p["name"]: p.get("color") for p in result}
-    ordered = [main] if main else []
-    while len(ordered) < len(result):
-        there = {p["name"] for p in ordered}
-        ready = next((p for p in result if p["name"] not in there and p.get("on") in there), None)
-        if ready is None:
-            loose = [p["name"] for p in result if p["name"] not in there]
-            raise ToolError(f"{' and '.join(loose[:3])} {'is' if len(loose) == 1 else 'are'} only attached to each other, not to the "
-                            "rest. Leave out on for the main part, and attach every other part to one that leads back to it.")
-        ordered.append(ready)
-    for part in ordered:        # a part without a colour takes after the one it is on
-        colors[part["name"]] = part["color"] = colors[part["name"]] or colors.get(part.get("on")) or "terracotta"
-    return ordered
-
-
-def change(old, sent, remove):
-    """Add, change and take away parts. Returns the new list, and the names of those added, changed and removed."""
-    if isinstance(remove, str):
-        remove = [r for r in re.split(r"\s*,\s*", remove.strip("[] ")) if r]
-    sent, there = read_parts(sent), {key(p["name"]): p for p in old}
-    gone = []
-    for name in remove or []:
-        if key(name) not in there:
-            raise ToolError(f'remove: there is no part called "{name}". Parts: {", ".join(p["name"] for p in old)}.')
-        gone.append(there.pop(key(name))["name"])
-    added, changed = [], []
-    for part in sent:
-        before = there.get(key(part["name"]))
-        after = {**before, **part, "name": before["name"]} if before else part
-        if after != before:
-            (changed if before else added).append(after["name"])
-        there[key(part["name"])] = after
-    fresh = {key(p["name"]) for p in sent}
-    while True:         # whatever was attached to a part that is gone goes with it
-        loose = [k for k, p in there.items() if k not in fresh and key(p.get("on")) and key(p["on"]) not in there]
-        if not loose:
-            break
-        gone += [there.pop(k)["name"] for k in loose]
-    if not (added or changed or gone):
-        raise ToolError("Nothing would change. Send parts to add or change, or names to remove.")
-    if not there:
-        raise ToolError("That would take away every part. Keep at least one, or use remove_object.")
-    return complete(list(there.values())), added, changed, gone
 
 
 # ---- where everything goes -----------------------------------------------------------------
@@ -270,7 +138,7 @@ def across(part, heading):
 
 
 def build(parts):
-    """Every shape of a sculpture, those that others are attached to first, and the box around them all."""
+    """Every shape of a creation, those that others are attached to first, and the box around them all."""
     placed, shapes = {}, []
     for part in parts:
         parent = placed.get(part.get("on"))
@@ -330,13 +198,7 @@ def reach(shape):
     return add(middle, half, -1), add(middle, half)
 
 
-def dimensions(form):
-    """Width, depth and height in centimetres."""
-    x, y, z, right, top, front = form["box"]
-    return right - x, front - z, top - y
-
-
-def scale_for(form, height):
-    """Metres per centimetre for a sculpture about this high, or a little lower if it is wide."""
-    w, d, h = dimensions(form)
+def scale_for(size, height):
+    """What to multiply a size by to make something about this high, or a little lower if it is wide."""
+    w, h, d = size
     return min(height / h, height * WIDEST / max(w, d))

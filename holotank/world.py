@@ -29,6 +29,10 @@ CELLS = int(LIMIT / CELL + 1e-6)
 ALL_CELLS = frozenset((i, j) for i in range(-CELLS, CELLS + 1) for j in range(-CELLS, CELLS + 1))
 COMPASS = ["north", "north-east", "east", "south-east", "south", "south-west", "west", "north-west"]
 RELATIVE = ["ahead", "ahead-right", "right", "behind-right", "behind", "behind-left", "left", "ahead-left"]
+# What rooms and logs from older versions call things.
+OLD_KINDS = {"shelf": "bookcase", "sculpture": "creation"}
+NEW_TOOLS = {"create_sculpture": "create_object", "modify_sculpture": "redesign_object", "shape_sculpture": "build_object"}
+OLD_WORDS = re.compile(rf"(?:\b|(?<=\\n))(?:sculpture_(\d+)|({'|'.join(NEW_TOOLS)}))\b")      # also after a line break in JSON
 WALLS = {"north": (0, 1), "east": (1, 0), "south": (0, -1), "west": (-1, 0)}
 
 
@@ -57,9 +61,11 @@ class Item:
     poem: str | None = None   # books only: the poem inside, as "title by author"
     picture: str | None = None    # a drawing as SVG, or in picture frames also a ready-made picture or a pattern's name
     title: str | None = None
-    about: str | None = None      # canvases and sculptures only: what the robot says it shows
+    about: str | None = None      # canvases and creations only: what the robot says it shows
     text: str | None = None       # signs only: what is written on it
-    parts: list | None = None     # sculptures only: see holotank/sculpt.py. None while it is a lump of clay
+    code: str | None = None       # creations only: the code that builds it, which a browser page carries out (see web/model.js)
+    code_size: list | None = None     # its width, height and depth in the units of that code
+    parts: list | None = None     # creations from before they were made in code: see holotank/parts.py
 
     @property
     def spec(self):
@@ -71,9 +77,14 @@ class Item:
         return not (self.spec.flat or self.on or self.wall or self.kind == "spotlight")
 
     @property
+    def designed(self):
+        """Is it a creation that is more than an empty grid?"""
+        return bool(self.code or self.parts)
+
+    @property
     def small(self):
         """Can it stand on a table?"""
-        return self.spec.small or self.kind == "sculpture" and self.h <= SMALL + 1e-6
+        return self.spec.small or self.kind == "creation" and self.h <= SMALL + 1e-6
 
     @property
     def drawn(self):
@@ -204,13 +215,13 @@ class World:
         self.sitting = None        # id of the seat the robot is on
         self.stand = (0.0, 0.0)    # where it will stand up to
         self.sit = 0.0             # 0 standing, 1 seated
-        self.gesture = None        # {"kind", "at": [x, y, z]} while the arm is raised or it holds a book, a brush or clay
+        self.gesture = None        # {"kind", "at": [x, y, z]} while the arm is raised or it holds a book or a brush
         self.reading = None        # the poem in its hands
         self.painting = None       # id of the canvas it stands at, brush in hand
         self.mural = None          # the area of a wall, floor or ceiling it is about to draw on, as a Layer without a drawing
         self.signing = None        # id of the sign it is about to write on
         self.looking = None        # what it is looking at: {"name", "eye", "heading", "pitch", "far"}, and for a mirror {"mirror", "near", "hide"}
-        self.sculpting = None      # id of the sculpture it has its hands on
+        self.creating = None       # id of the object it is designing
         self.read = []             # every poem read so far, the latest last
         self.queue = []            # phases of the current action, see step()
         self.items = {}
@@ -238,16 +249,16 @@ class World:
         self.read = [p for p in self.read if p != poem] + [poem]
 
     def put_down(self):
-        """Let go of a book, brush or clay, or look away."""
+        """Let go of a book or brush, lower the arm, or look away."""
         if self.reading or self.awaiting():
-            self.reading = self.painting = self.mural = self.signing = self.looking = self.sculpting = self.gesture = None
+            self.reading = self.painting = self.mural = self.signing = self.looking = self.creating = self.gesture = None
 
     def awaiting(self):
-        """What the model has to see to before the robot is done: thinking about a poem or a view, or something to paint, write or sculpt."""
+        """What the model has to see to before the robot is done: thinking about a poem or a view, or something to paint, write or design."""
         if self.reading:
             return {"poem": POEMS[self.reading]}
         return next(({name: what} for name, what in (("canvas", self.painting), ("mural", self.mural), ("sign", self.signing),
-                                                     ("sculpture", self.sculpting), ("view", self.looking)) if what), {})
+                                                     ("creation", self.creating), ("view", self.looking)) if what), {})
 
     # ---- objects -----------------------------------------------------------
 
@@ -258,7 +269,7 @@ class World:
     def put(self, *items):
         for item in items:
             old = self.items.get(item.id)
-            if item.drawn and (not old or old.picture != item.picture) or item.parts and (not old or old.parts != item.parts):
+            if item.drawn and (not old or old.picture != item.picture) or item.designed and (not old or form_key(old) != form_key(item)):
                 self.paint_version += 1     # so the drawing or the shapes are sent out
             self.items[item.id] = item
         self.changed()
@@ -467,10 +478,10 @@ class World:
         return (right - left) * size, (top - bottom) * size, centre
 
     def name(self, item):
-        if item.kind == "sculpture":
-            if not item.parts:
-                return "lump of clay, not sculpted yet"
-            return "sculpture" + (f' "{item.title}"' if item.title else "") + (f" ({item.about})" if item.about else "")
+        if item.kind == "creation":
+            if not item.designed:
+                return "empty grid, not designed yet"
+            return "your own creation" + (f' "{item.title}"' if item.title else "") + (f" ({item.about})" if item.about else "")
         return "test block" if item.kind == "block" else f"{item.color} {label(item.kind)}"
 
     def contents(self, item):
@@ -577,14 +588,14 @@ class World:
 
     def snapshot(self, paint=True):
         """Everything the browser shows. Drawings can be long, so paint is left out when it hasn't changed."""
-        objects = [asdict(replace(i, parts=None)) | {"rgb": COLORS.get(i.color, i.color), "seat": seat_height(i), "light": i.spec.light,
+        objects = [asdict(replace(i, parts=None, code=None)) | {"rgb": COLORS.get(i.color, i.color), "seat": seat_height(i), "light": i.spec.light,
                                                      "picture": shown(i), "form": form_key(i)} for i in self.items.values()]
         state = {"type": "state", "robot": self.pose(), "map": self.describe(), "objects": objects}
         if paint:
             state["paint"] = [layer.picture() for layer in self.paint.values()]
             state["pictures"] = {shown(i)["key"]: i.picture for i in self.items.values() if i.drawn}
-            from .sculpt import build
-            state["forms"] = {form_key(i): build(i.parts) for i in self.items.values() if i.parts}
+            from .parts import build
+            state["forms"] = {form_key(i): {"code": i.code} if i.code else build(i.parts) for i in self.items.values() if i.designed}
         return state
 
     # ---- saving --------------------------------------------------------------
@@ -599,19 +610,21 @@ class World:
     @classmethod
     def from_dict(cls, data):
         """Rebuild a saved room. Raises ValueError, KeyError or TypeError if the data makes no sense."""
-        from .sculpt import build, complete
+        from .parts import build
         world = cls()
         for fields in data["items"]:
-            item = Item(**{**fields, "kind": {"shelf": "bookcase"}.get(fields["kind"], fields["kind"])})    # its name before books
+            item = Item(**{**fields, "kind": OLD_KINDS.get(fields["kind"], fields["kind"]), "id": modern(fields["id"])})
             if item.kind == "book" and item.poem not in POEMS:
                 item = replace(item, poem=pick([]))
             if item.kind == "picture_frame" and not item.picture:
                 item = replace(item, picture=first_picture(item.id))
             if item.kind not in SPECS and item.kind not in MADE:
                 raise ValueError(f"unknown object {item.kind}")
+            if item.code and not (isinstance(item.code, str) and len(item.code_size) == 3 and all(math.isfinite(v) and v > 0 for v in item.code_size)):
+                raise ValueError(f"bad code in {item.id}")
             if item.parts:
                 try:
-                    build(complete(item.parts))
+                    build(item.parts)
                 except ToolError as error:
                     raise ValueError(f"bad parts in {item.id}: {error}") from None
             if not all(math.isfinite(v) for v in (item.x, item.y, item.z, item.w, item.d, item.h, item.heading, item.tx, item.ty)):
@@ -627,16 +640,21 @@ class World:
                for layer in layers):
             raise ValueError("bad paint")
         world.set_paint(layers)
-        world.counts = {str(k): int(v) for k, v in data["counts"].items()}
+        world.counts = {"creation" if k == "sculpture" else str(k): int(v) for k, v in data["counts"].items()}
         robot = data["robot"]
         world.x, world.y, world.heading = float(robot["x"]), float(robot["y"]), float(robot["heading"])
         world.stand = tuple(map(float, robot["stand"]))
         if robot["sitting"] in world.items:
             world.sitting, world.sit = robot["sitting"], 1.0
         world.read = [p for p in data.get("read", []) if p in POEMS]
-        world.last_action = str(data["last_action"])
+        world.last_action = modern(str(data["last_action"]))
         world.changed()
         return world
+
+
+def modern(text):
+    """Text from when creations were called sculptures, with the ids and tools in it as they are called now."""
+    return OLD_WORDS.sub(lambda found: f"creation_{found[1]}" if found[1] else NEW_TOOLS[found[2]], text)
 
 
 def shown(item):
@@ -653,8 +671,8 @@ def shown(item):
 
 
 def form_key(item):
-    """A name for the shape of a sculpture, so the shape itself is only sent out when it changes."""
-    return f"{zlib.crc32(json.dumps(item.parts).encode()):08x}" if item.parts else None
+    """A name for the shape of a creation, so the shape itself is only sent out when it changes."""
+    return f"{zlib.crc32((item.code or json.dumps(item.parts)).encode()):08x}" if item.designed else None
 
 
 def first_picture(item_id):

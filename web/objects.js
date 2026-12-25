@@ -2,7 +2,8 @@ import * as THREE from 'three';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
 import { brushAt, drawLayer, PAINTING, rasterise, STROKES } from '/paint.js';
 import { HALF, HEIGHT, MAX_LAMPS, MAX_SPOTS } from '/room.js';
-import { grower, lump, melt } from '/sculpt.js';
+import { melt } from '/creation.js';
+import { growing, meshes, model } from '/model.js';
 import { write, WRITING } from '/sign.js';
 
 // Every object is modelled facing +z, standing on y = 0, to the width, depth and height the server gives.
@@ -266,37 +267,88 @@ const BUILD = {
     };
   },
 
-  /** A lump of clay, which grows into a sculpture part by part, and later from one version into the next. */
-  sculpture(k, o) {
-    const clay = k.add(lump(), k.mat('#ffffff', 0.72, { vertexColors: true }));
-    let shown = null, last = null, grow = null, began = 0, seconds = 1;
-    const fit = o => {
-      if (!last?.form) return clay.scale.set(o.w, o.h, o.d);
-      const [x0, y0, z0, x1, y1, z1] = last.form.box, s = o.h / (y1 - y0);
-      clay.scale.setScalar(s);
-      clay.position.set(-(x0 + x1) / 2 * s, -y0 * s, -(z0 + z1) / 2 * s);
+  /** Something the robot designs. It starts as an empty grid, in which it is built piece by piece, and later one version out of the next. */
+  creation(k, o) {
+    const grid = k.add(new THREE.BoxGeometry(1, 1, 1).translate(0, 0.5, 0), gridMaterial(k.plane), 0, 0.015), { power, sides, cell } = grid.material.uniforms;
+    const figure = new THREE.Group();
+    grid.renderOrder = 3;
+    k.group.add(figure);
+    let last = null, form = null, melted = null, grow = null, began = 0, seconds = 1, failed = false, light = 0, then = performance.now();
+    const clear = () => {
+      for (const part of [...figure.children]) {
+        part.removeFromParent();
+        part.geometry.dispose();
+        part.material.dispose();
+      }
+    };
+    const fit = () => {
+      figure.scale.setScalar(form ? last.h / form.size[1] : 1);
+    };
+    /** Show what the code builds, which takes a moment to find out. */
+    const build = async (o, first) => {
+      const before = form;
+      try {
+        const next = await model(o.shape.code);
+        if (last.form !== o.form) return;       // it has changed again
+        [form, failed] = [next, false];
+      } catch (error) {
+        failed = !form && !melted;
+        return console.warn(`An object could not be shown. ${error.message}`);
+      }
+      grow?.(1);
+      const parts = meshes(form, (...look) => k.mat(...look)), old = melted, size = old?.scale.x;
+      if (old) k.group.add(old);      // it makes way while the new one grows
+      clear();
+      for (const part of parts) part.frustumCulled = false;       // the outline changes while it grows
+      if (parts.length) figure.add(...parts);
+      fit();
+      if (first) return;
+      const rise = growing(form, parts, before);
+      melted = null;
+      grow = part => {
+        rise(part);
+        old?.scale.setScalar(size * Math.max(1e-4, 1 - part * 1.6));
+        if (old?.parent && part > 0.6) {
+          old.removeFromParent();
+          old.geometry.dispose();
+          old.material.dispose();
+        }
+      };
+      [began, seconds] = [performance.now(), o.seconds ?? 4];
+      grow(0);
     };
     k.show = o => {
-      const first = shown === null, before = last;
-      if (o.form && o.form !== shown) {
-        const geometry = melt(o.shape), [x0, y0, z0, x1, y1, z1] = o.shape.box, s = o.h / (y1 - y0);
-        clay.geometry.dispose();
-        clay.geometry = geometry;
-        clay.frustumCulled = false;     // its outline changes while it grows
-        for (const wires of clay.children) wires.geometry = geometry;
-        if (!first) {
-          grow = grower(geometry, { x: (x0 + x1) / 2, y: y0, z: (z0 + z1) / 2, w: before.w / s, h: before.h / s, d: before.d / s }, before.form);
-          [began, seconds] = [performance.now(), o.seconds ?? 4];
-          grow(0);
-        }
+      const first = !last, fresh = o.form && o.form !== last?.form;
+      last = o;
+      if (fresh && o.shape.code) build(o, first);
+      else if (fresh) {       // from before it could write code
+        clear();
+        melted = new THREE.Mesh(melt(o.shape), k.mat('#ffffff', 0.72, { vertexColors: true }));
+        figure.add(melted);
+        form = null;
       }
-      shown = o.form ?? '';
-      last = { form: o.shape, w: o.w, h: o.h, d: o.d };
-      fit(o);
+      fit();
+      if (melted && o.shape.box) {
+        const [x0, y0, z0, x1, y1, z1] = o.shape.box, s = o.h / (y1 - y0);
+        melted.scale.setScalar(s);
+        melted.position.set(-(x0 + x1) / 2 * s, -y0 * s, -(z0 + z1) / 2 * s);
+      }
     };
     k.tick = () => {
+      const now = performance.now(), dt = Math.min(0.1, (now - then) / 1000), on = !last.form || failed || k.creating || Boolean(grow);
+      then = now;
+      const [w, h, d] = last.form ? [last.w * 1.06, last.h * 1.03, last.d * 1.06] : [last.w, last.h, last.d];
+      if (light < 0.01) {       // it opens around the object as it is now
+        sides.value.set(w, h, d);
+        const long = Math.max(w, h, d);
+        cell.value = Math.min(long / 6, Math.max(long / 14, Math.min(w, h, d) / 3));      // closer together for something tall or flat
+      } else sides.value.lerp(V(w, h, d), 1 - Math.exp(-3 * dt));
+      light = damp(light, on ? 1 : 0, on ? 4 : 2.5, dt);
+      grid.visible = light > 0.01;
+      grid.scale.copy(sides.value);
+      power.value = light * (0.88 + 0.12 * Math.sin(now / 400));
       if (!grow) return;
-      const part = (performance.now() - began) / 1000 / seconds;
+      const part = (now - began) / 1000 / seconds;
       grow(Math.min(1, part));
       if (part >= 1) grow = null;
     };
@@ -564,6 +616,39 @@ const shade = (() => {
 })();
 const patch = new THREE.PlaneGeometry(1.6, 1.6).rotateX(-Math.PI / 2);  // the dark part is 80/128 of it, one unit wide
 
+/** The empty grid that the robot's own designs come out of: a box of light, with lines like those of the room. */
+const gridMaterial = plane => new THREE.ShaderMaterial({
+  transparent: true, depthWrite: false, side: THREE.DoubleSide, blending: THREE.AdditiveBlending, clipping: true, clippingPlanes: [plane],
+  uniforms: { power: { value: 0 }, sides: { value: V(1, 1, 1) }, cell: { value: 1 } },
+  vertexShader: `
+    #include <clipping_planes_pars_vertex>
+    uniform vec3 sides;
+    varying vec2 vMetres, vInside;      // where on this side of the box, and how far from its edges
+    void main() {
+      #include <begin_vertex>
+      #include <project_vertex>
+      #include <clipping_planes_vertex>
+      vec3 at = position * sides, inside = sides * 0.5;
+      vec3 side = abs(normal);
+      vMetres = side.x > 0.5 ? at.zy : side.y > 0.5 ? at.xz : at.xy;
+      vInside = side.x > 0.5 ? inside.zy : side.y > 0.5 ? inside.xz : inside.xy;
+      if (side.y < 0.5) vMetres.y -= inside.y;
+    }`,
+  fragmentShader: `
+    #include <clipping_planes_pars_fragment>
+    uniform float power, cell;
+    varying vec2 vMetres, vInside;
+    void main() {
+      #include <clipping_planes_fragment>
+      vec2 at = vMetres / cell, px = fwidth(at), toLine = abs(fract(at + 0.5) - 0.5);
+      vec2 core = (1.0 - smoothstep(vec2(0.02), vec2(0.02) + px * 1.3, toLine)) * clamp(0.08 / px, 0.25, 1.0);
+      vec2 toEdge = (vInside - abs(vMetres)) / cell;
+      vec3 colour = vec3(0.05, 0.42, 1.0) * max(core.x, core.y) * 0.75 + vec3(0.0, 0.16, 0.55) * max(exp(-toLine.x * 9.0), exp(-toLine.y * 9.0)) * 0.4;
+      colour += vec3(0.15, 0.55, 1.0) * exp(-min(toEdge.x, toEdge.y) * 7.5) + vec3(0.0, 0.03, 0.1);
+      gl_FragColor = vec4(colour * power, 1.0);
+    }`,
+});
+
 /** One object on show, including how it appears, glides when moved, and dissolves. */
 class Thing extends THREE.Group {
   constructor(o, appear) {
@@ -577,7 +662,6 @@ class Thing extends THREE.Group {
     this.level = appear || !o.lit ? 0 : 1;
     this.set(o);
     this.settle();
-    this.traverse(m => { if (m.isMesh) (this.parts ??= []).push(m); });
     if (!o.on && !o.wall && o.h > 0.05) {
       this.shadow = new THREE.Mesh(patch, new THREE.MeshBasicMaterial({ map: shade, transparent: true, depthWrite: false }));
       this.shadow.scale.set(o.w, 1, o.d);
@@ -596,6 +680,13 @@ class Thing extends THREE.Group {
     this.shadow?.scale.set(o.w, 1, o.d);
   }
 
+  /** Everything it is made of, apart from what is only there for show. */
+  get parts() {
+    const found = [];
+    this.traverse(m => { if (m.isMesh && m !== this.shadow && m.material !== this.wire) found.push(m); });
+    return found;
+  }
+
   settle() {
     this.position.copy(this.goal);
     this.rotation.y = this.turn;
@@ -605,7 +696,7 @@ class Thing extends THREE.Group {
     if (this.wires) return;
     this.wire = new THREE.MeshBasicMaterial({ color: 0x1f8fff, wireframe: true, transparent: true, depthWrite: false,
       blending: THREE.AdditiveBlending, clippingPlanes: [this.scan] });
-    this.wires = this.parts.map(part => {
+    this.wires = this.parts.filter(part => !part.material.isShaderMaterial).map(part => {     // an empty grid is lines already
       const m = new THREE.Mesh(part.geometry, this.wire);
       part.add(m);
       return m;
@@ -734,8 +825,9 @@ export class Objects extends THREE.Group {
     this.room = room;
     this.things = new Map();
     this.pictures = {};       // drawings by key, for picture frames and canvases
-    this.forms = {};          // the shapes of sculptures by key
-    this.seconds = 4;         // how long the robot takes over the sculpture it is working on
+    this.forms = {};          // the shapes of the robot's own designs by key
+    this.creating = null;     // id of the one it is working on
+    this.seconds = 4;         // how long building that takes
     this.going = [];
     // A fixed set of lights that are moved to where they're needed: adding real ones would stall the picture.
     this.lamps = Array.from({ length: MAX_LAMPS }, () => new THREE.PointLight(0xffffff, 0, 7, 2));
@@ -758,7 +850,7 @@ export class Objects extends THREE.Group {
       } else thing.dispose();
     }
     for (const o of list) {
-      const old = this.things.get(o.id), look = JSON.stringify(o.kind === 'sculpture' ? [o.kind] : [o.kind, o.w, o.d, o.h, o.rgb, o.kind !== 'canvas' && o.picture]);
+      const old = this.things.get(o.id), look = JSON.stringify(o.kind === 'creation' ? [o.kind] : [o.kind, o.w, o.d, o.h, o.rgb, o.kind !== 'canvas' && o.picture]);
       if (o.form) [o.shape, o.seconds] = [this.forms[o.form], this.seconds];
       if (o.picture?.kind === 'art') o.picture.art = this.pictures[o.picture.key];
       if (old && (o.kind === 'spotlight' || old.look === look)) {
@@ -781,6 +873,7 @@ export class Objects extends THREE.Group {
 
   update(dt) {
     for (const [id, thing] of this.things) {
+      if (thing.kit) thing.kit.creating = id === this.creating;
       thing.update(dt);
       thing.visible = id !== this.held;       // the robot is holding it
     }

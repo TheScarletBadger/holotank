@@ -1,10 +1,12 @@
 import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { meshes, model } from '/model.js';
 
-// Sculptures arrive as shapes in centimetres (see holotank/sculpt.py). Here they melt into one surface: a grid of points is
-// measured against the shapes, and a skin is drawn where the distance passes through zero.
+// What the robot creates is made in code (see model.js). Creations from before that are shapes in centimetres (see holotank/parts.py),
+// which melt into one surface here: a grid of points is measured against the shapes, and a skin is drawn where the distance passes
+// through zero.
 const CELLS = 104;      // grid cells along the longest side
 const BLOCK = 8;        // the grid is measured in blocks of this many points, skipping those far from any shape
-const CLAY = new THREE.Color('#c08a68');
 
 const clamp01 = v => Math.min(1, Math.max(0, v));
 const smooth = t => t * t * (3 - 2 * t);
@@ -78,7 +80,7 @@ export function melt(form) {
   }
 
   // One point in every cell the surface passes through, and a square across every grid edge it crosses.
-  const points = [], normals = [], colors = [], faces = [], owners = [], shares = [], number = new Int32Array(nx * ny * nz).fill(-1);
+  const points = [], normals = [], colors = [], faces = [], number = new Int32Array(nx * ny * nz).fill(-1);
   const corners = [0, 1, nx, nx + 1, nx * ny, nx * ny + 1, nx * ny + nx, nx * ny + nx + 1], v = new Float32Array(8), color = new THREE.Color();
   for (let k = 0; k < nz - 1; k++) for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
     const here = at(i, j, k);
@@ -102,28 +104,17 @@ export function melt(form) {
     const long = Math.hypot(gx, gy, gz) || 1, step = Math.max(-cell, Math.min(cell, (p + q + r + s) / 4)) * 0.8;
     gx /= long, gy /= long, gz /= long;
     x -= gx * step, y -= gy * step, z -= gz * step;
-    // How much each shape has to do with this point.
-    const share = near.map(() => 0);
-    share[0] = 1;
     color.copy(near[0].color);
     let d = near[0].exact(x, y, z);
     for (let m = 1; m < near.length; m++) {
       const f = near[m].exact(x, y, z), b = near[m].blend, h = clamp01(0.5 + 0.5 * (d - f) / b);
-      for (let l = 0; l < m; l++) share[l] *= 1 - h;
-      share[m] = h;
       color.lerp(near[m].color, clamp01(0.5 + (d - f) / b));      // colours meet more sharply than shapes
       d += (f - d) * h - b * h * (1 - h);
     }
-    let first = 0, second = -1;
-    for (let m = 1; m < share.length; m++) if (share[m] > share[first]) first = m;
-    for (let m = 0; m < share.length; m++) if (m !== first && (second < 0 || share[m] > share[second])) second = m;
-    if (second < 0) second = first;
     number[here] = points.length / 3;
     points.push(x, y, z);
     normals.push(gx, gy, gz);
     colors.push(color.r, color.g, color.b);
-    owners.push(near[first].i, near[second].i);
-    shares.push(second === first ? 1 : share[first] / (share[first] + share[second]));
   }
   const X = 1, Y = nx, Z = nx * ny;
   const square = (a, b, c, d, turned) => {
@@ -143,103 +134,65 @@ export function melt(form) {
   g.setAttribute('normal', new THREE.Float32BufferAttribute(normals, 3));
   g.setAttribute('color', new THREE.Float32BufferAttribute(colors, 3));
   g.setIndex(faces);
-  return Object.assign(g, { owners: new Uint16Array(owners), shares: new Float32Array(shares), form });
-}
-
-/** An unshaped lump, one wide and one high, standing on y = 0. */
-export function lump() {
-  const g = new THREE.IcosahedronGeometry(1, 12), p = g.attributes.position, color = new Float32Array(p.count * 3);
-  for (let i = 0; i < p.count; i++) {
-    const x = p.getX(i), y = p.getY(i), z = p.getZ(i);
-    const r = 0.94 + 0.045 * Math.sin(x * 3.1 + 1) * Math.cos(y * 2.7) + 0.035 * Math.sin(z * 4.3 + x * 2) + 0.012 * Math.sin(y * 9 + z * 7);
-    p.setXYZ(i, x * r * 0.5, Math.max(0, 0.42 + y * r * 0.56), z * r * 0.5);
-    CLAY.toArray(color, i * 3);
-  }
-  g.setAttribute('color', new THREE.BufferAttribute(color, 3));
-  g.computeVertexNormals();
   return g;
-}
-
-/**
- * Grows a melted form out of a lump of clay or an earlier version of itself, one part after another. Returns a function that
- * takes how far along it is, from 0 to 1. `clay` is where the lump is: {x, y, z, w, h, d}, with y at its foot.
- */
-export function grower(geometry, clay, before) {
-  const { form, owners, shares } = geometry, final = geometry.attributes.position.array.slice(), dyed = geometry.attributes.color.array.slice();
-  const known = new Set(before?.shapes.map(s => JSON.stringify(s))), parts = new Map();
-  const shapes = form.shapes.map(s => {
-    const fresh = !known.has(JSON.stringify(s));
-    if (fresh && !parts.has(s.part)) parts.set(s.part, parts.size);      // a pair grows together
-    return { at: s.at, turn: fresh ? parts.get(s.part) : -1, now: 0, spot: [0, 0, 0] };
-  });
-  form.shapes.forEach((s, i) => {
-    const side = Math.sign(s.at[0]), over = form.shapes.map((o, n) => [o, n]).filter(([o]) => o.part === s.on);
-    // Things on the left of a pair grow from the left one.
-    shapes[i].parent = (over.find(([o]) => Math.sign(o.at[0]) === side) ?? over[0])?.[1] ?? -1;
-  });
-  const each = 1 / (parts.size + 0.8), position = geometry.attributes.position, color = geometry.attributes.color;
-  const ontoClay = (x, y, z, out) => {
-    const dx = (x - clay.x) / clay.w, dy = (y - clay.y - clay.h / 2) / clay.h, dz = (z - clay.z) / clay.d, long = Math.hypot(dx, dy, dz) * 2.1 || 1;
-    out[0] = clay.x + dx / long * clay.w;
-    out[1] = clay.y + clay.h / 2 + dy / long * clay.h;
-    out[2] = clay.z + dz / long * clay.d;
-  };
-  const from = new Float32Array(final.length), temp = [0, 0, 0];
-  for (let i = 0; i < final.length; i += 3) {
-    ontoClay(final[i], final[i + 1], final[i + 2], temp);
-    from.set(temp, i);
-  }
-  return part => {
-    for (const s of shapes) {
-      s.now = s.turn < 0 ? 1 : smooth(clamp01((part - s.turn * each) / (each * 1.8)));
-      // Until its turn comes a shape is a single point, carried along by the one it sits on.
-      if (s.parent < 0) continue;
-      const p = shapes[s.parent];
-      if (p.parent < 0) ontoClay(...s.at, temp);
-      else temp.splice(0, 3, ...p.spot);
-      for (let a = 0; a < 3; a++) s.spot[a] = temp[a] + (s.at[a] - temp[a]) * p.now;
-    }
-    for (let v = 0; v < shares.length; v++) {
-      const one = shapes[owners[v * 2]], two = shapes[owners[v * 2 + 1]], w = shares[v], i = v * 3, grown = one.now * w + two.now * (1 - w);
-      for (let a = 0; a < 3; a++) {
-        const end = final[i + a], p = one.parent < 0 ? from[i + a] : one.spot[a], q = two.parent < 0 ? from[i + a] : two.spot[a];
-        position.array[i + a] = (p + (end - p) * one.now) * w + (q + (end - q) * two.now) * (1 - w);
-        const base = a === 0 ? CLAY.r : a === 1 ? CLAY.g : CLAY.b;
-        color.array[i + a] = base + (dyed[i + a] - base) * grown;
-      }
-    }
-    position.needsUpdate = color.needsUpdate = true;
-  };
 }
 
 // ---- pictures for the log ----
 
 let studio = null;
 
-/** A picture of a sculpture by itself, as the address of an image. */
-export function portrait(form) {
+const FROM_THE_LEFT = [-0.52, 0.28, 0.81], FROM_THE_FRONT = [0, 0.12, 1];
+
+/** Pictures of a creation by itself, side by side, each from another direction. Returns the canvas they are on. */
+async function pictures(form, ways) {
+  const parts = form.code ? meshes(await model(form.code), (color, roughness, more) => new THREE.MeshStandardMaterial({ color, roughness, ...more }))
+    : [new THREE.Mesh(melt(form), new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }))];
   if (!studio) {
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true }), scene = new THREE.Scene();
-    renderer.setSize(640, 480, false);
     renderer.toneMapping = THREE.NeutralToneMapping;
     const key = new THREE.DirectionalLight(0xfff6ea, 2.6), rim = new THREE.DirectionalLight(0xffffff, 1);
     key.position.set(-2, 4, 4);
     rim.position.set(3, 2, -3);
     scene.add(key, rim, new THREE.HemisphereLight(0xffffff, 0x55504a, 1.5));
+    scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+    scene.environmentIntensity = 0.3;       // something for metal to reflect
+    renderer.setScissorTest(true);
     studio = { renderer, scene, camera: new THREE.PerspectiveCamera(28, 4 / 3, 0.1, 100) };
   }
-  const { renderer, scene, camera } = studio, geometry = melt(form), mesh = new THREE.Mesh(geometry, new THREE.MeshStandardMaterial({ vertexColors: true, roughness: 0.7 }));
-  geometry.computeBoundingSphere();
-  const { center, radius } = geometry.boundingSphere, far = radius / Math.sin(THREE.MathUtils.degToRad(14)) * 1.02;
+  const { renderer, scene, camera } = studio;
+  scene.add(...parts);
+  const { center, radius } = parts.reduce((box, part) => box.expandByObject(part), new THREE.Box3()).getBoundingSphere(new THREE.Sphere());
+  const far = radius / Math.sin(THREE.MathUtils.degToRad(14)) * 1.02;
   camera.near = far / 20;
   camera.far = far * 3;
   camera.updateProjectionMatrix();
-  camera.position.set(-0.52, 0.28, 0.81).normalize().multiplyScalar(far).add(center);
-  camera.lookAt(center);
-  scene.add(mesh);
-  renderer.render(scene, camera);
-  scene.remove(mesh);
-  geometry.dispose();
-  mesh.material.dispose();
-  return renderer.domElement.toDataURL('image/png');
+  renderer.setSize(640 * ways.length, 480, false);
+  ways.forEach((way, n) => {
+    renderer.setViewport(640 * n, 0, 640, 480);
+    renderer.setScissor(640 * n, 0, 640, 480);
+    camera.position.set(...way).normalize().multiplyScalar(far).add(center);
+    camera.lookAt(center);
+    renderer.render(scene, camera);
+  });
+  for (const part of parts) {
+    part.removeFromParent();
+    part.geometry.dispose();
+    part.material.dispose();
+  }
+  return renderer.domElement;
+}
+
+/** A picture of a creation, as the address of an image. */
+export async function portrait(form) {
+  return (await pictures(form, [FROM_THE_LEFT])).toDataURL('image/png');
+}
+
+/** Two sides of a creation made in code, for the robot to judge its work by. */
+export async function twoSides(code) {
+  const drawn = await pictures({ code }, [FROM_THE_LEFT, FROM_THE_FRONT]), page = Object.assign(document.createElement('canvas'), { width: drawn.width, height: drawn.height });
+  const g = page.getContext('2d');
+  g.fillStyle = '#dfe4ea';
+  g.fillRect(0, 0, page.width, page.height);
+  g.drawImage(drawn, 0, 0);
+  return page.toDataURL('image/jpeg', 0.88);
 }

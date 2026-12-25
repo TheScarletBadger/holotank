@@ -4,6 +4,7 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
 import re
 import time
@@ -24,7 +25,29 @@ WEB = Path(__file__).parent / "web"
 SAVE = Path(__file__).parent / "data" / "room.json"
 TICK = 1 / 30
 BLINK = 12           # seconds a browser gets to draw what the robot sees
+MAKING = 25          # and to carry out the code of an object the robot designed
+MAX_CODE = 40_000    # letters
 log = logging.getLogger("holotank")
+
+
+def jpeg(message):
+    """The picture in an answer from a browser page. Raises an error if it isn't one."""
+    head, _, data = message["picture"].partition(",")
+    picture = base64.b64decode(data, validate=True)
+    if head != "data:image/jpeg;base64" or not picture.startswith(b"\xff\xd8"):
+        raise ValueError("not a JPEG")
+    return picture
+
+
+def made(message):
+    """What a browser page made of the code of an object, or what is wrong with it. Raises an error if it is neither."""
+    if "error" in message:
+        return {"error": str(message["error"])[:800]}
+    built = message["built"]
+    size = [float(v) for v in built["size"]]
+    if len(size) != 3 or not all(math.isfinite(v) and v >= 0 for v in size) or not size[1]:
+        raise ValueError("not a size")
+    return {"size": size, "pieces": int(built["pieces"]), "loose": [str(text)[:200] for text in built["loose"]][:4], "picture": jpeg(message)}
 
 
 class Session:
@@ -34,7 +57,8 @@ class Session:
         self.kept = self.world.to_dict()    # the room as it was last saved
         self.clients = set()
         self.shown_paint = self.world.paint_version
-        self.views, self.looks = {}, 0      # pictures asked of the browser: {number: future}, and how many so far
+        self.answers, self.asked = {}, 0    # what browser pages were asked: {number: (future, how to read the answer)}, and how many so far
+        self.made = None                    # what is known of the object that was built last
         self.lock = asyncio.Lock()  # one command at a time; later ones wait their turn
 
     def load(self):
@@ -89,32 +113,52 @@ class Session:
             except (ConnectionError, RuntimeError, asyncio.TimeoutError):
                 self.clients.discard(ws)
 
-    async def look(self, view):
-        """What the robot sees, as a JPEG drawn by an open browser page. None if there is no page to draw it."""
+    async def ask_page(self, request, read, seconds):
+        """Ask the open browser pages for something only they can work out. The first answer that read() can make sense of counts.
+        None if there is no page, or none answers in time."""
         if not self.clients:
             return None
-        self.looks = number = self.looks + 1
-        self.views[number] = drawn = asyncio.get_running_loop().create_future()
+        self.asked = number = self.asked + 1
+        answer = asyncio.get_running_loop().create_future()
+        self.answers[number] = answer, read
         try:
-            await self.broadcast({"type": "look", "number": number, **view})
-            return await asyncio.wait_for(drawn, BLINK)
+            await self.broadcast({**request, "number": number})
+            return await asyncio.wait_for(answer, seconds)
         except asyncio.TimeoutError:
-            log.warning("No browser page sent a picture of what the robot sees.")
+            log.warning("No browser page answered when asked to %s.", request["type"])
             return None
         finally:
-            del self.views[number]
+            del self.answers[number]
 
-    def seen(self, text):
-        """A message from a browser page: the picture it was asked for."""
+    def answered(self, text):
+        """A message from a browser page: the answer to something it was asked."""
         try:
             message = json.loads(text)
-            drawn = self.views.get(message["number"])
-            head, _, data = message["picture"].partition(",")
-            picture = base64.b64decode(data, validate=True)
+            answer, read = self.answers[message["number"]]
+            found = read(message)
         except (ValueError, KeyError, TypeError, AttributeError):
             return
-        if drawn and not drawn.done() and head == "data:image/jpeg;base64" and picture.startswith(b"\xff\xd8"):
-            drawn.set_result(picture)
+        if not answer.done():
+            answer.set_result(found)
+
+    async def look(self, view):
+        """What the robot sees, as a JPEG drawn by an open browser page. None if there is no page to draw it."""
+        return await self.ask_page({"type": "look", **view}, jpeg, BLINK)
+
+    async def build(self, code):
+        """Have a browser page carry out the code of an object, which it does where the code can do no harm (see web/model.js).
+        Returns its size, how many pieces it has, which of them float, and a JPEG of two of its sides. A mistake in the code is raised as a ToolError."""
+        code = str(code)
+        if len(code) > MAX_CODE:
+            raise ToolError(f"The code is {len(code)} characters long, and the most is {MAX_CODE}. Use loops for what is repeated.")
+        found = await self.ask_page({"type": "build", "code": code}, made, MAKING)
+        if not found:
+            raise ToolError("Objects of your own design are built by the page that shows the room, and " +
+                            ("it didn't answer." if self.clients else "it isn't open in any browser."))
+        if "error" in found:
+            raise ToolError(found["error"])
+        self.made = found
+        return found
 
     async def run(self, name, args):
         async with self.lock:
@@ -122,6 +166,8 @@ class Session:
                      if isinstance(args, dict) else args)
             world, loop = self.world, asyncio.get_running_loop()
             try:
+                if name == "build_object" and isinstance(args, dict):
+                    args = {**args, "built": await self.build(args["code"]) if args.get("code") else None}
                 finish = tools.start(world, name, args)
                 await self.broadcast(self.picture())
                 last, ticks, shown = loop.time(), 0, world.version
@@ -277,7 +323,7 @@ async def socket(request):
             if message.type == WSMsgType.ERROR:
                 break
             if message.type == WSMsgType.TEXT:
-                session.seen(message.data)
+                session.answered(message.data)
     finally:
         session.clients.discard(ws)
         log.info("Browser disconnected")

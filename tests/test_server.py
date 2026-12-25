@@ -1,4 +1,5 @@
 import asyncio
+import base64
 import json
 
 from aiohttp.test_utils import TestClient, TestServer
@@ -83,3 +84,51 @@ def test_a_painting_is_sent_and_is_the_last_action(tmp_path, monkeypatch):
     state = with_server(tmp_path / "room.json", steps)
     assert 'LAST ACTION use_object: Painted "Calm" on canvas_1.' in state["map"]
     assert "<rect" in state["pictures"][state["objects"][0]["picture"]["key"]]
+
+
+def test_objects_are_built_by_a_browser_page(tmp_path):
+    picture = "data:image/jpeg;base64," + base64.b64encode(b"\xff\xd8 two sides").decode()
+    built = {"size": [30, 60, 20], "pieces": 1, "loose": ["a hat"]}
+
+    async def page(ws, asked):
+        async for message in ws:
+            message = json.loads(message.data)
+            if message["type"] == "build":
+                asked.append(message["code"])
+                if message["code"] == "wrong":
+                    await ws.send_json({"number": message["number"], "error": "SyntaxError: no (line 1: wrong)"})
+                    continue
+                await ws.send_str("not json")
+                for answer in ({}, {"built": built}, {"built": {**built, "size": [30, None, 20]}, "picture": picture}, {"built": {"size": [1, 1, 1]}, "picture": picture}):
+                    await ws.send_json({"number": message["number"], **answer})       # none of these will do
+                await ws.send_json({"number": 99, "built": built, "picture": picture})
+                await ws.send_json({"number": message["number"], "built": built, "picture": picture})
+
+    async def steps(client):
+        session, asked = client.server.app[server.SESSION], []
+        session.world.put(tools.Item("creation_1", "creation", 0, 2, 0.8, 0.8, 0.8))
+
+        async def shape(code, **more):
+            reply = await client.post("/api/command", json={"tool": "build_object", "args": {"object": "creation_1", "code": code, **more}})
+            return (await reply.json())["message"]
+        alone = await shape("right")
+        async with client.ws_connect("/ws") as ws:
+            task = asyncio.ensure_future(page(ws, asked))
+            replies = [await shape("wrong"), await shape("x" * (server.MAX_CODE + 1)), await shape(""), await shape("right", built={"size": [1, 9, 1]})]
+            task.cancel()
+        return alone, replies, asked, session.world.items["creation_1"], session.made, session.answers
+    alone, (wrong, long, empty, right), asked, item, made, left = with_server(tmp_path / "room.json", steps)
+    assert alone == "Error: Objects of your own design are built by the page that shows the room, and it isn't open in any browser."
+    assert wrong == "Error: SyntaxError: no (line 1: wrong)" and long.startswith("Error: The code is 40001 characters long") and empty.startswith("Error: Give the code")
+    assert right.startswith("Created an object, creation_1. It is 0.5 x 0.3 m and 1.0 m high") and asked == ["wrong", "right"]
+    assert item.code == "right" and item.code_size == [30, 60, 20] and made["loose"] == ["a hat"] and made["picture"] == b"\xff\xd8 two sides" and not left
+
+
+def test_a_page_that_never_answers_is_not_waited_for(tmp_path, monkeypatch):
+    monkeypatch.setattr(server, "MAKING", 0.1)
+
+    async def steps(client):
+        client.server.app[server.SESSION].world.put(tools.Item("creation_1", "creation", 0, 2, 0.8, 0.8, 0.8))
+        async with client.ws_connect("/ws"):
+            return (await send(client, 'build_object(object="creation_1", code="return 1")'))["message"]
+    assert with_server(tmp_path / "room.json", steps).endswith("the page that shows the room, and it didn't answer.")

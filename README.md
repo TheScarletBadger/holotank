@@ -1,10 +1,11 @@
 # Holotank
 
-A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves around, conjures objects, paints and
-sculpts as it likes.
+A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves around, conjures objects, creates
+any solid object it wants, and paints as it likes.
 
 **Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
-painting, writing signs, sculpting, looking through its own eyes, lighting, saving, the text world map, and a model that decides what to do.
+creating objects of its own design, painting, writing signs, looking through its own eyes, lighting, saving, the text world map, and a
+model that decides what to do.
 
 ## Running it
 
@@ -74,19 +75,32 @@ are kept, until the environment is reset.
 it and the other way round, as in a real mirror. What it notices is kept in the same way as when it looks at something. In the 3D view the
 glass is plain. Looking at a mirror with `look_at` only shows the mirror itself.
 
-**Sculpting:** the robot picks a spot and a size, walks there, and a lump of clay appears. It is then asked what to make of it: a
-title, a sentence about what it shows, and a list of parts. Each part is attached to another in plain words, such as "ear, on the
-head, top left, pointing up", because models are much better at that than at coordinates. Holotank works out the positions, fills
-small gaps such as a missing size, and scales the whole to the size that was chosen. The parts melt together where they meet. The
-robot gets three tries if something is wrong. If none works the lump stays, and `modify_sculpture` tries again. With the same tool
-it can later add, change and remove parts. Click `Sculpted "..."` in the log to see the sculpture and its parts.
+**Creating:** besides the ready-made objects it can conjure, the robot can create any solid object it wants. It picks a spot and a size,
+and a glowing blue grid, a cube, appears there. It is then asked what to make of it: a title, a sentence about what it is, a short plan, and
+the [Three.js](https://threejs.org) code that builds it. Models are much better at that than at listing shapes and coordinates. Holotank
+carries out the code, scales the result to the size that was chosen, and lets it build up inside the grid piece by piece. All the while the
+robot holds up its arm, as when it conjures. If the code doesn't work, the robot is told what is wrong and on which line, and gets three
+tries. If none works the empty grid stays, and `redesign_object` tries again.
+
+When the object is there, the robot steps back once. A model that can look at pictures is shown two sides of it and lists what looks
+wrong, and Holotank points out pieces that float. If there is anything on the list, the robot changes its code to put it right. With
+`redesign_object` it gets its code back later to change what it likes. Click `Created "..."` in the log to see the object, what was
+put right and the code.
+
+The code runs in a sealed place in the browser page: a hidden frame that can't reach the room, the settings or the network, apart from
+loading Three.js, and that is stopped after 6 seconds. Only the finished surface comes out. That means Holotank has to be open in a tab
+while the robot creates something. The tab can be in the background. Models that reason first are asked not to for this step in LM Studio
+and Ollama, because they tend to write the whole thing in their heads and run out of room.
+
+Older versions called these sculptures, and made them of simple shapes that melt together. Those stay as they are, under their new name:
+`sculpture_1` becomes `creation_1`. If the robot redesigns one, it makes it anew in code.
 
 What the model is told is at the top of `holotank/mind.py`. It includes a list of everything it can make and what each thing is
 for, built from `holotank/catalogue.py`. Nothing there gives it a personality or a task.
 
 **Personality:** to give the robot one, tick **Enabled** under Personality in the settings and describe it in your own words, in up to
 2,000 characters. The text is added, word for word, to everything the robot is asked from then on: its thoughts, plans and actions, and
-what it paints, writes and sculpts. When it is switched off the text is kept but the robot isn't told about it. What the robot
+what it paints, writes and creates. When it is switched off the text is kept but the robot isn't told about it. What the robot
 remembers doesn't change, so reset the environment for a clean start.
 
 For LM Studio on another PC, turn on "Serve on Local Network" in its server settings.
@@ -109,8 +123,8 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `remove_object(object="sofa_1")` | Make it disappear |
 | `use_object(object="sofa_1")` | Sit on a seat, switch a light on or off, read a book or something from a bookcase, paint on a canvas, write on a sign, or look into a mirror |
 | `look_at(target="sofa_1")` | Look at an object, painted layer, wall, corner, `"floor"`, `"ceiling"`, `"room"` or point (`[x, y]` or `[x, y, height]`) |
-| `create_sculpture(at=[0, 2], size="medium")` | Make a lump of clay, then ask the model what to sculpt. Optional: `facing` |
-| `modify_sculpture(object="sculpture_1")` | Go back to a sculpture and ask the model what to change |
+| `create_object(at=[0, 2], size="medium")` | Make an empty grid appear, then ask the model what to create. Optional: `facing` |
+| `redesign_object(object="creation_1")` | Ask the model what to change about something it created |
 | `paint_surface(surface="north wall", color="cream")` | Plain paint |
 | `paint_surface(surface="floor", pattern="brick", colors=["red", "cream"])` | A pattern. `colors` is optional, background first |
 | `paint_mural(surface="north wall")` | Go to a surface and ask the model what to draw on it. Optional: `at`, `size`, `repeat` |
@@ -119,7 +133,7 @@ Coordinates are metres, `[0, 0]` is the centre of the room, x runs west to east 
 | `paint_canvas(object="canvas_1", picture="<svg ...>...</svg>", title="Stormy sea")` | By hand only: paint a canvas yourself |
 | `paint_drawing(surface="north wall", picture="<svg ...>...</svg>", at=[2, 1.5], size=[1, 1], title="Window")` | By hand only: put a vector drawing on a surface yourself |
 | `write_sign(object="sign_1", text="Gone reading")` | By hand only: write on a sign yourself |
-| `shape_sculpture(object="sculpture_1", parts=[...], title="Cat", remove=["hat"])` | By hand only: sculpt it yourself, or add, change and remove parts |
+| `build_object(object="creation_1", code="...", title="Cat")` | By hand only: write the code of a creation yourself |
 | `reset()` | Reset the environment: room, log and memory |
 | `test_block(at=[2, 2], size=[1, 1, 1])`, `clear_test_blocks()` | Testing only: temporary obstacles |
 
@@ -136,21 +150,13 @@ as you look at the object's front.
 **Sizes:** `"small"`, `"medium"`, `"large"`, or metres: `[width, depth, height]`, `[width, depth]` for rugs,
 `[width, height]` for things on walls, and the beam width for spotlights.
 
-**Sculptures:** `"small"` is 0.4 m high and can stand on tables, `"medium"` 1 m and `"large"` 1.8 m, or give a height in metres.
-`modify_object` moves, turns and resizes them. A part has a `name`, a `shape` and a `color`, and these depending on the shape:
-
-| Shape | Sizes in cm |
-|---|---|
-| `ball`, `block` | `width`, `height`, `depth` |
-| `limb` (a rod) | `length`, `thick`, `tip` |
-| `flat` (wings, ears, petals) | `length`, `width` |
-
-`on` names the part it is attached to, `where` says where on that part (`"top left"`, `"tip"`), `points` which way a limb or flat
-part points (`"up back"`), `faces` which way the broad side of a flat part faces (`"up"`, `"front"`, `"side"`), and `mirror=True`
-makes a pair. A sculpture has up to 40 parts.
+**Creations:** `"small"` is 0.4 m high and can stand on tables, `"medium"` 1 m and `"large"` 1.8 m, or give a height in metres.
+`modify_object` moves, turns and resizes them. The code is the body of a JavaScript function that is given `THREE` and returns a
+`THREE.Group`, with y up and the front towards +z. The units don't matter, because the whole is scaled. Up to 120,000 triangles are
+drawn. Lights, textures and animation are left out.
 
 ```
-shape_sculpture(object="sculpture_1", title="Snowman", parts=[{"name": "body", "shape": "ball", "width": 40, "color": "white"}, {"name": "head", "shape": "ball", "width": 25, "on": "body", "where": "top", "color": "white"}, {"name": "nose", "shape": "limb", "length": 12, "thick": 4, "tip": 1, "on": "head", "where": "front", "color": "orange"}])
+build_object(object="creation_1", title="Ball on a box", code="const g = new THREE.Group(), red = new THREE.MeshStandardMaterial({ color: 'red' }); const box = new THREE.Mesh(new THREE.BoxGeometry(40, 40, 40), red), ball = new THREE.Mesh(new THREE.SphereGeometry(20), red); box.position.y = 20; ball.position.y = 58; g.add(box, ball); return g;")
 ```
 
 Something that doesn't quite fit goes to the nearest spot that works, up to 1 m away, and sizes are kept within what the type
@@ -177,12 +183,13 @@ Programs can send the same commands to `POST /api/command` as
 - `holotank/catalogue.py`: object types, sizes and colours
 - `holotank/placement.py`: working out where objects go and whether they fit
 - `holotank/paint.py`: paint layers, patterns and checking drawings
-- `holotank/sculpt.py`: turning a list of attached parts into shapes with positions
+- `holotank/parts.py`: the shapes of creations from before they were made in code
 - `holotank/tools.py`: the commands
 - `holotank/mind.py`: the robot's turns, memory and instructions
 - `holotank/connections.py`: LM Studio, Ollama and OpenAI-compatible servers
 - `holotank/settings.py`: connection, model and personality settings
 - `holotank/sessions.py`: saving the room, the log and the pictures together, and loading them again
 - `server.py`: web server
-- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `sculpt.js`, `sign.js`, `eyes.js`, `mind.js`)
+- `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `creation.js`, `sign.js`, `eyes.js`, `mind.js`),
+  and the sealed place where creations are built (`model.js`, and `carver.js` inside it)
 - `tests/`: run with `python -m pytest`

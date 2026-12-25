@@ -58,7 +58,7 @@ export class Robot extends THREE.Group {
     this.time = 0;
     this.nextBlink = 2;
     this.lastSwing = 1;
-    this.sit = this.raise = this.hold = this.read = this.glow = this.brushing = this.kneading = 0;
+    this.sit = this.raise = this.hold = this.read = this.glow = this.brushing = 0;
     this.aim = new THREE.Vector3(0, 1, 1);  // where the raised arm points, in world space
     this.sway = this.bob = this.antennaBend = this.antennaSpeed = this.headYaw = this.headPitch = 0;
   }
@@ -345,11 +345,8 @@ export class Robot extends THREE.Group {
     const pace = Math.min(1, this.velocity.length() / 0.9);
     const reading = this.gesture?.kind === 'read', holding = reading || this.gesture?.kind === 'carry';
     if (this.gesture) this.aim.set(this.gesture.at[0], this.gesture.at[2], -this.gesture.at[1]);
-    const shaping = this.gesture?.kind === 'sculpt', clay = shaping || this.gesture?.kind === 'clay';
     const looking = this.gesture?.kind === 'look';
-    this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture && !holding && !clay && !looking ? dt : -dt) / 0.45, 0, 1);
-    this.kneading = THREE.MathUtils.clamp(this.kneading + (clay ? dt : -dt) / 0.45, 0, 1);
-    if (clay) this.clay = this.gesture;
+    this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture && !holding && !looking ? dt : -dt) / 0.45, 0, 1);
     this.read = THREE.MathUtils.clamp(this.read + (reading ? dt : -dt) / 0.5, 0, 1);
     const working = this.gesture?.kind === 'paint', writing = this.gesture?.kind === 'write', easel = working || writing || this.gesture?.kind === 'brush';
     this.brushing = THREE.MathUtils.clamp(this.brushing + (easel ? dt : -dt) / 0.4, 0, 1);
@@ -408,20 +405,6 @@ export class Robot extends THREE.Group {
         const lift = smooth(this.raise);
         hand.lerp(shoulder.clone().addScaledVector(way, 0.36), lift);
         bend.lerp(shoulder.clone().addScaledVector(way, 0.18).add(new THREE.Vector3(s * 0.03, -0.03, 0)), lift);
-      }
-      if (this.kneading > 0.001) {  // both hands on the clay, pressing in turn and working their way up and down
-        const beat = this.time * (shaping ? 6.5 : 2) + (s > 0 ? 0 : Math.PI), { low, high } = this.clay;
-        const y = low + high * (shaping ? 0.5 + 0.38 * Math.sin(this.time * 1.1) : 0.6);
-        const way = this.worldToLocal(new THREE.Vector3(this.aim.x, y, this.aim.z)).sub(this.body.position).sub(shoulder);
-        way.x += s * (0.2 + 0.07 * Math.cos(beat));
-        way.y += 0.06 * Math.sin(beat);
-        way.normalize();
-        way.z = Math.max(way.z, 0.4);
-        way.y = THREE.MathUtils.clamp(way.y, -0.75, 0.6);
-        way.normalize();
-        const lift = smooth(this.kneading), reach = 0.35 + 0.035 * Math.sin(beat + 0.8) * (shaping ? 1 : 0.3);
-        hand.lerp(shoulder.clone().addScaledVector(way, reach), lift);
-        bend.lerp(shoulder.clone().addScaledVector(way, 0.17).add(new THREE.Vector3(s * 0.07, -0.05, 0)), lift);
       }
       const curve = new THREE.QuadraticBezierCurve3(shoulder, bend, hand);
       arm.links.forEach((link, i) => {

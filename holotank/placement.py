@@ -4,7 +4,7 @@ import re
 from dataclasses import replace
 
 from .catalogue import ALIASES, SPECS, label
-from .world import COMPASS, HALF, HEIGHT, RADIUS, WALLS, ToolError, angle_diff, bearing, point
+from .world import COMPASS, HALF, HEIGHT, RADIUS, WALLS, ToolError, angle_diff, bearing, modern, point
 
 TOUCH = 0.02       # gap left between furniture and a wall
 BESIDE = 0.1       # gap between neighbours
@@ -64,6 +64,7 @@ def find_item(world, value, name):
         raise ToolError(f'{name} must be an object id, such as "table_1".')
     text = as_name(value).removeprefix("the ")
     key = re.sub(r"[\s-]+", "_", text)
+    key = key if key in world.items else modern(key)
     if key in world.items:
         return world.items[key]
     alike = [i for i in world.items.values() if i.kind == as_kind(text)]
@@ -278,7 +279,7 @@ def options_for(world, item, at):
         if ref.spec.flat:
             return on_surface(item, ref)
         if not (ref.spec.surface and item.small):
-            small = ", ".join([*(label(k) for k, s in SPECS.items() if s.small), "small sculpture"])
+            small = ", ".join([*(label(k) for k, s in SPECS.items() if s.small), "small creations"])
             tops = ", ".join(label(k) for k, s in SPECS.items() if s.surface)
             raise ToolError(f"A {label(item.kind)} can't stand on {ref.id}. Things that can stand on others: {small}. "
                             f"Things they can stand on: {tops}.")

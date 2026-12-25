@@ -11,20 +11,20 @@ import random
 import re
 from dataclasses import replace
 
-from .catalogue import (BLOCK, COLORS, MAX_ITEMS, MAX_LAMPS, MAX_SCULPTURES, MAX_SPOTLIGHTS, MAX_TEXT, READY_MADE, SCULPTURE, SCULPTURE_HEIGHTS,
+from .catalogue import (BLOCK, COLORS, CREATION, CREATION_HEIGHTS, MAX_CREATIONS, MAX_ITEMS, MAX_LAMPS, MAX_SPOTLIGHTS, MAX_TEXT, READY_MADE,
                         SIZE_WORDS, SPECS, label)
 from .paint import (MAX_LAYERS, PATTERNS, Layer, clean_svg, listed, pattern_name, surface_name, surface_size)
 from .placement import (as_kind, as_name, as_point, corner_name, corner_point, find_item, find_layer, heading_to, is_number,
                         nearest_fit, place, problem, wall_name)
+from .parts import WIDEST, scale_for
 from .poems import pick
-from .sculpt import WIDEST, build, change, complete, dimensions, read_parts, scale_for
 from .world import (CELL, COMPASS, HALF, HEIGHT, LIMIT, RADIUS, WALL_GAP, WALLS, Item, ToolError, World, bearing,
                     facing as facing_text, fmt, plain, point, seat_height)
 
 LEAN = 1.5                # metres to the side that a spotlight shines when it faces a direction
 NO_TARGET = "Only a spotlight has a target, so that was ignored."
 NO_PICTURE = "Only a picture frame has a picture and a title, so those were ignored."
-IN_PARTS = "The colours of a sculpture are in its parts. Change those with modify_sculpture."
+IN_CODE = "The colours of something you created are part of its design. Change them with redesign_object."
 PAINT_BY_USING = "A canvas gets its picture when you use it, so picture and title were ignored."
 COVERS = ("red", "teal", "mustard", "navy", "terracotta", "green")     # books in a bookcase
 PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.js is a little shorter
@@ -34,8 +34,8 @@ SNUG = 0.92                 # how much of its view something may fill
 MIRROR_GAP = 1.3            # how far from a mirror it stands to look into it
 ASLANT = 25                 # degrees to the side of something on a wall that it still sees well from
 WRITE_TIME = 3.2            # seconds to write on a sign. WRITING in web/sign.js is a little shorter
-LUMP = (0.55, 0.45)         # width and height of a lump of clay, compared to the height of the finished sculpture
-HIGHEST = 2.5               # a sculpture can grow to this when parts are added
+GRID = 0.8                  # size of the empty grid a creation starts as, a cube, compared to the height of the finished object
+HIGHEST = 2.5               # a creation can grow to this when parts are added
 PAINT_REACH = 1.0           # the robot paints from this close to a surface
 STAND_GAP = RADIUS + 0.02   # from the edge of a seat to where the robot stands before sitting
 SIT_BACK = 0.2              # how far behind the seat's front edge it sits
@@ -121,15 +121,20 @@ def step_aside(world, items):
     return world.find_path((best[0] * CELL, best[1] * CELL))
 
 
-def change_room(world, items, target, action, must_stand=False):
-    """Phases for making something appear, change or vanish at a target point."""
+def turn_to(world, items, target, must_stand=False):
+    """Phases for facing a target point from where the robot is, or from beside the items if they would land on it."""
     aside = step_aside(world, items)
     phases = walk(world, aside) if aside else stand_up(world) if must_stand else []
     stands = bool(phases) or not world.sitting
     spot = aside[-1] if aside else world.origin if stands else world.pos
     if stands and math.dist(spot, target[:2]) > 0.3:
         phases.append(("turn", bearing(spot, target[:2])))
-    return phases + gesture(world, "conjure", target, action, 0.55, 1.5)
+    return phases
+
+
+def change_room(world, items, target, action, must_stand=False):
+    """Phases for making something appear, change or vanish at a target point."""
+    return turn_to(world, items, target, must_stand) + gesture(world, "conjure", target, action, 0.55, 1.5)
 
 
 def middle(item):
@@ -148,9 +153,9 @@ def pick_color(value):
 def pick_size(item, size, notes):
     """Apply a size, given as a word or in metres, to an item. `notes` says so when it had to be limited."""
     spec = item.spec
-    if item.kind == "sculpture":
+    if item.kind == "creation":
         w, d, h = item.w, item.d, item.h
-        k = min(sculpture_height(size) / h, sculpture_height(size) * WIDEST / max(w, d)) * (1 if item.parts else LUMP[1])
+        k = min(creation_height(size) / h, creation_height(size) * WIDEST / max(w, d)) * (1 if item.designed else GRID)
         return replace(item, w=round(w * k, 3), d=round(d * k, 3), h=round(h * k, 3))
     if isinstance(size, str) and size.strip().lower() in SIZE_WORDS:
         k = SIZE_WORDS[size.strip().lower()]
@@ -177,15 +182,15 @@ def pick_size(item, size, notes):
     raise ToolError(f'size for a {label(item.kind)} must be "small", "medium", "large" or [{", ".join(names)}] in metres: {ranges}.')
 
 
-def sculpture_height(size):
-    """The height meant by a size for a sculpture, in metres."""
-    if isinstance(size, str) and size.strip().lower() in SCULPTURE_HEIGHTS:
-        return SCULPTURE_HEIGHTS[size.strip().lower()]
+def creation_height(size):
+    """The height meant by a size for something of the robot's own design, in metres."""
+    if isinstance(size, str) and size.strip().lower() in CREATION_HEIGHTS:
+        return CREATION_HEIGHTS[size.strip().lower()]
     if isinstance(size, (list, tuple)) and size and is_number(size[-1]):
         size = size[-1]         # [width, depth, height]: its shape decides the rest
     if is_number(size) and 0.2 <= size <= HIGHEST:
         return float(size)
-    raise ToolError(f'size for a sculpture must be "small", "medium" or "large", or its height in metres, from 0.2 to {HIGHEST}.')
+    raise ToolError(f'size for something you create must be "small", "medium" or "large", or its height in metres, from 0.2 to {HIGHEST}.')
 
 
 def short(text, longest):
@@ -336,10 +341,10 @@ def move(world, to=None, face=None):
 def conjure_object(world, type, at=None, facing=None, color=None, size=None, target=None, picture=None, title=None):
     """Make a new object appear."""
     kind = as_kind(type)
-    if kind == "sculpture":
-        raise ToolError("Sculptures are made with create_sculpture.")
+    if kind == "creation":
+        raise ToolError("Anything of your own design is made with create_object.")
     if kind not in SPECS:
-        raise ToolError(f'There is no object type called "{type}". Types: {", ".join(SPECS)}.')
+        raise ToolError(f'There is no ready-made object called "{type}". Types: {", ".join(SPECS)}. You can design anything else yourself, with create_object.')
     if len(world.items) >= MAX_ITEMS:
         raise ToolError(f"The room is full ({MAX_ITEMS} objects). Remove something first.")
     spec = SPECS[kind]
@@ -392,8 +397,8 @@ def modify_object(world, object, at=None, facing=None, color=None, size=None, ta
     if color is not None:
         if old.kind == "block":
             raise ToolError("Test blocks can't be recoloured.")
-        if old.kind == "sculpture":
-            notes.append(IN_PARTS)
+        if old.kind == "creation":
+            notes.append(IN_CODE)
         else:
             item = replace(item, color=pick_color(color))
     if size is not None:
@@ -461,7 +466,7 @@ def approach(world, item):
     """The path to within reach of something, and the spot where it ends."""
     base = world.items[item.on] if item.on else item
     path = None
-    if item.kind in ("bookcase", "sculpture") or item.spec.paints:     # from the front if possible
+    if item.kind in ("bookcase", "creation") or item.spec.paints:     # from the front if possible
         front = item.world(0, item.d / 2 + RADIUS + (0.15 if item.kind == "bookcase" else 0.04))
         path = shortest(world, [(front, 0)])
         if path is None and item.spec.paints:
@@ -489,8 +494,8 @@ def use_object(world, object):
         return lambda: f"At {item.id} with a brush."
     if item.spec.mirrors:
         return look_into(world, item)
-    if item.kind == "sculpture":
-        raise ToolError(f"{item.id} is there to look at. Change it with modify_sculpture.")
+    if item.kind == "creation":
+        raise ToolError(f"{item.id} is there to look at. Change its design with redesign_object.")
     if not item.spec.light:
         usable = [i.id for i in world.items.values() if i.spec.use]
         raise ToolError(f"{item.id} can't be used. Seats, lights, books, bookcases, canvases, signs and mirrors can. In the room: {', '.join(usable) or 'none'}.")
@@ -614,111 +619,86 @@ def write_sign(world, object, text):
     return lambda: f"{'Reworded' if item.text else 'Wrote on'} {item.id}, {world.where(item)}. It now says: {text}"
 
 
-def clay(item, kind, **more):
-    """The gesture of having both hands on a sculpture, still ("clay") or shaping it ("sculpt")."""
-    return {"kind": kind, "at": [round(v, 3) for v in middle(item)], "low": round(item.z, 3), "high": round(item.h, 3), **more}
+def hold(world, item, **more):
+    """Keep the arm raised towards an object, as in conjuring, while it is designed and built."""
+    world.creating = item.id
+    world.gesture = {"kind": "conjure", "at": [round(v, 3) for v in middle(item)], "creating": item.id, **more}
 
 
-def create_sculpture(world, at=None, size=None, facing=None):
-    """Go somewhere and make a lump of clay. The model is then asked for the parts, which shape_sculpture() makes of it."""
+def create_object(world, at=None, size=None, facing=None):
+    """Make an empty grid appear, for an object of the robot's own design. The model is then asked for the code that builds it, for build_object()."""
     if len(world.items) >= MAX_ITEMS:
         raise ToolError(f"The room is full ({MAX_ITEMS} objects). Remove something first.")
-    mine = [i.id for i in world.items.values() if i.kind == "sculpture"]
-    if len(mine) >= MAX_SCULPTURES:
-        raise ToolError(f"There can be at most {MAX_SCULPTURES} sculptures. Remove one first: {', '.join(mine)}.")
+    mine = [i.id for i in world.items.values() if i.kind == "creation"]
+    if len(mine) >= MAX_CREATIONS:
+        raise ToolError(f"There can be at most {MAX_CREATIONS} creations of your own. Remove one first: {', '.join(mine)}.")
     on_top = isinstance(at, str) and re.match(r"on (top of )?(?!the floor|the ground)", as_name(at)) and not wall_name(as_name(at).removeprefix("on "))
-    height, notes = sculpture_height(size if size is not None else "small" if on_top else "medium"), []
-    # Find a place with room for the finished piece, which is wider than the clay it starts as.
-    whole = Item("that spot", "sculpture", 0.0, 0.0, round(height * 0.8, 3), round(height * 0.8, 3), height, heading=180.0, color=SCULPTURE.color)
-    whole = place(world, whole, at, facing, (), notes)
-    path, end = approach(world, whole)
-    lump = replace(whole, id=world.new_id("sculpture"), w=round(height * LUMP[0], 3), d=round(height * LUMP[0], 3), h=round(height * LUMP[1], 3))
-
-    def hands_on():
-        world.sculpting, world.gesture = lump.id, clay(lump, "clay")
-    world.begin(walk(world, path, bearing(end, lump.pos)) + gesture(world, "conjure", middle(lump), lambda: world.put(lump), 0.55, 1.5)
-                + [("do", hands_on), ("wait", 0.5)])
-    return lambda: f"Conjured clay for {lump.id} {world.where(lump)}." + "".join(f" {n}" for n in notes)
+    height, notes = creation_height(size if size is not None else "small" if on_top else "medium"), []
+    # Find a place with room for the finished object, which is taller than the cube it starts as.
+    side = round(height * GRID, 3)
+    whole = place(world, Item("that spot", "creation", 0.0, 0.0, side, side, height, heading=180.0, color=CREATION.color), at, facing, (), notes)
+    grid = replace(whole, id=world.new_id("creation"), h=side)
+    world.begin(change_room(world, [whole], middle(grid), lambda: world.put(grid)) + [("do", lambda: hold(world, grid))])
+    return lambda: f"Conjured an empty grid for {grid.id} {world.where(grid)}." + "".join(f" {n}" for n in notes)
 
 
-def find_sculpture(world, value):
+def find_creation(world, value):
     item = find_item(world, value, "object")
-    if item.kind != "sculpture":
-        raise ToolError(f"{item.id} isn't a sculpture. Use modify_object to change it.")
+    if item.kind != "creation":
+        raise ToolError(f"{item.id} isn't of your own design. Use modify_object to change it.")
     return item
 
 
-def modify_sculpture(world, object):
-    """Go to a sculpture and get both hands on it. The model is then asked what to change, which shape_sculpture() does."""
-    item = find_sculpture(world, object)
-    path, end = approach(world, item)
-
-    def hands_on():
-        world.sculpting, world.gesture = item.id, clay(item, "clay")
-    world.begin(walk(world, path, bearing(end, item.pos)) + [("do", hands_on), ("wait", 0.5)])
-    return lambda: f"At {item.id} with both hands on it."
+def redesign_object(world, object):
+    """Turn to something the robot created. The model is then asked for its code again, with what it changes, for build_object()."""
+    item = find_creation(world, object)
+    world.begin(turn_to(world, [], middle(item)) + [("do", lambda: hold(world, item)), ("wait", 0.6)])
+    return lambda: f"Opened the design of {item.id}."
 
 
 def make_room(world, item, old):
-    """Fit a sculpture in where it was, moved a little or made smaller if need be, and find where to stand.
-    Returns the sculpture, the path there and the spot where it ends."""
+    """Fit a creation in where it was, moved a little or made smaller if need be."""
     trouble = None
     for k in (1, 0.8, 0.6, 0.4):
         draft = replace(item, w=round(item.w * k, 3), d=round(item.d * k, 3), h=round(item.h * k, 3))
-        trouble = problem(world, draft, (old.id,))
-        if trouble:
-            draft = nearest_fit(world, draft, (old.id,), reach=0.6)
-            if draft is None:
-                continue
-        try:
-            path, end = approach(world, old)
-            if not draft.on and draft.contains(*end, RADIUS + 0.02):    # it has grown, so step back
-                path, end = approach(world, draft)
-        except ToolError as error:
-            trouble = str(error)
-            continue
-        return draft, path, end
+        reason = problem(world, draft, (old.id,))
+        draft = nearest_fit(world, draft, (old.id,), reach=0.6) if reason else draft
+        if draft:
+            return draft
+        trouble = trouble or reason
     raise ToolError(f"There isn't room for that: {trouble}. Make some room around {old.id}, or move it.")
 
 
-def shape_sculpture(world, object, parts=None, title=None, about=None, remove=None):
-    """Make a lump of clay into a sculpture, or add, change and remove parts of one."""
-    old, notes = find_sculpture(world, object), []
-    if old.parts:
-        whole, added, changed, gone = change(old.parts, parts, remove)
-        k = old.h / dimensions(build(old.parts))[2]     # what stays keeps its size, unless it all gets too big
-        form = build(whole)
-        w, d, h = dimensions(form)
-        k = min(k, HIGHEST / h, HIGHEST * WIDEST / max(w, d), 0.5 / h if old.on else k)
-    else:
-        whole = complete(read_parts(parts))
-        added, changed, gone = [p["name"] for p in whole], [], []
-        form = build(whole)
-        w, d, h = dimensions(form)
-        k = scale_for(form, old.h / LUMP[1])
-    item = replace(old, w=round(w * k, 3), d=round(d * k, 3), h=round(h * k, 3), parts=whole, title=short(title, 80) or old.title,
+def build_object(world, object, code=None, title=None, about=None, built=None, same_height=False):
+    """Build an object of the robot's own design, in place of its empty grid or its last version. `built` is what the browser page
+    that carried out the code found: {"size": [width, height, depth], "pieces": how many}. With `same_height` it ends up as high
+    as it was, which is for putting mistakes right: a piece that floated above it should not have counted."""
+    old, notes = find_creation(world, object), []
+    if not built:
+        raise ToolError("Give the code of the object: the body of a JavaScript function that is given THREE and returns a THREE.Group.")
+    size = [max(v, built["size"][1] / 100) for v in built["size"]]
+    w, h, d = size
+    k = scale_for(size, old.h if old.designed else old.h / GRID)
+    if old.code and not same_height:        # what stays keeps its size, unless it all gets too big or was made anew on another scale
+        before = old.code_size[1]
+        if before / 3 < h < before * 3:
+            k = min(old.h / before, HIGHEST / h, HIGHEST * WIDEST / max(w, d), 0.5 / h if old.on else math.inf)
+    item = replace(old, w=round(w * k, 3), d=round(d * k, 3), h=round(h * k, 3), code=code, code_size=size, parts=None, title=short(title, 80) or old.title,
                    about=(short(about, 200) or "").rstrip(".") or (None if title else old.about))
-    fitted, path, end = make_room(world, item, old)
+    fitted = make_room(world, item, old)
     if fitted.h < item.h - 1e-6:
         notes.append("Made it smaller, because there wasn't room for more.")
-    seconds = round(min(2 + 0.4 * len(added + changed), 9), 1)
+    seconds = round(min(3 + 0.12 * built.get("pieces", 1), 9), 1)
 
-    def hands_on():
-        world.sculpting, world.gesture = old.id, clay(old, "clay")
-
-    def shape():
-        world.gesture = clay(fitted, "sculpt", seconds=seconds)
+    def build():
+        hold(world, fitted, seconds=seconds)
         world.put(fitted)
-    world.begin(walk(world, path, bearing(end, fitted.pos)) + [("do", hands_on), ("wait", 0.4), ("do", shape), ("wait", seconds + 0.4),
-                                                               ("do", world.put_down)])
-    name = f'"{fitted.title}"' if fitted.title else "a sculpture"
-    if old.parts:
-        did = "; ".join(f"{what} {', '.join(names)}" for what, names in (("added", added), ("changed", changed), ("removed", gone)) if names)
-        text = f"Reworked {name}, {old.id}: {did}."
-    else:
-        text = f"Sculpted {name}, {old.id}."
-    size = f" It is {fmt(fitted.w)} x {fmt(fitted.d)} m and {fmt(fitted.h)} m high, {world.where(fitted)}."
-    return lambda: text + size + "".join(f" {n}" for n in notes)
+    world.begin(turn_to(world, [fitted], middle(fitted)) + [("do", lambda: hold(world, old)), ("wait", 0.5), ("do", build), ("wait", seconds + 0.4),
+                                                            ("do", world.put_down)])
+    name = f'"{fitted.title}"' if fitted.title else "an object"
+    text = (f"{'Redesigned' if old.designed else 'Created'} {name}, {old.id}. It is {fmt(fitted.w)} x {fmt(fitted.d)} m and {fmt(fitted.h)} m high, "
+            f"{world.where(fitted)}.")
+    return lambda: text + "".join(f" {n}" for n in notes)
 
 
 def sit_down(world, seat, stand, spot):
@@ -1156,12 +1136,12 @@ def reset(world):
     return lambda: "Room reset."
 
 
-TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, create_sculpture, modify_sculpture,
+TOOLS = {f.__name__: f for f in (move, conjure_object, modify_object, remove_object, use_object, create_object, redesign_object,
                                     paint_surface, paint_mural, remove_paint, look_at, wait)}
 # Not offered to the model as they are.
-TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas, paint_drawing, write_sign, shape_sculpture)}
+TEST_COMMANDS = {f.__name__: f for f in (test_block, clear_test_blocks, reset, paint_canvas, paint_drawing, write_sign, build_object)}
 # The end of something begun, and what the model knows it as.
-FOLLOW_UPS = {"paint_canvas": "use_object", "paint_drawing": "paint_mural", "write_sign": "use_object", "shape_sculpture": "sculpt"}
+FOLLOW_UPS = {"paint_canvas": "use_object", "paint_drawing": "paint_mural", "write_sign": "use_object", "build_object": "design"}
 
 
 def parse(text):
@@ -1197,6 +1177,6 @@ def start(world: World, name, args):
     missing = [k for k, p in allowed.items() if p.default is p.empty and args.get(k) is None]
     if missing:
         raise ToolError(f"{name} needs {' and '.join(missing)}.")
-    if name not in FOLLOW_UPS:      # the brush or clay is already in its hands
+    if name not in FOLLOW_UPS:      # the brush is already in its hand, or its arm raised
         world.put_down()
     return func(world, **args)

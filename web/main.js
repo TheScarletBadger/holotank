@@ -3,9 +3,11 @@ import { OrbitControls } from 'three/addons/controls/OrbitControls.js';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { see } from '/eyes.js';
 import { Bubble, showLog, showMind } from '/mind.js';
+import { model } from '/model.js';
 import { Objects } from '/objects.js';
 import { Room } from '/room.js';
 import { Robot } from '/robot.js';
+import { twoSides } from '/creation.js';
 
 const $ = id => document.getElementById(id);
 
@@ -60,6 +62,17 @@ renderer.setAnimationLoop(now => {
 });
 window.holotank = { room, robot, objects, camera, controls, scene, renderer };  // for poking at from the browser console
 
+/** Build an object from the robot's code, and tell the server its size and how it looks, or what is wrong with the code. */
+async function build(code) {
+  try {
+    const { size, loose, pieces } = await model(code);
+    return { built: { size, loose, pieces: pieces.length }, picture: await twoSides(code) };
+  } catch (error) {
+    if (!error.broken) return { error: error.message };
+    console.warn(`An object could not be built here. ${error.message}`);     // nothing to do with the code, so another page may manage
+  }
+}
+
 // ---- server ----
 let restored = false;  // the first picture shows the room as it is; later changes are animated
 
@@ -79,8 +92,12 @@ function connect() {
       last = Math.max(last, performance.now() - 100);
       return ws.send(JSON.stringify({ number: message.number, picture }));
     }
+    if (message.type === 'build') {
+      return build(message.code).then(answer => answer && ws.send(JSON.stringify({ number: message.number, ...answer })));
+    }
     robot.setPose(message.robot);
     objects.held = message.robot.gesture?.object;
+    objects.creating = message.robot.gesture?.creating;
     if (message.type === 'state') {
       if (message.pictures) objects.pictures = message.pictures;
       if (message.forms) objects.forms = message.forms;

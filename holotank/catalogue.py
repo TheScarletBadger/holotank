@@ -54,14 +54,14 @@ SPECS = {
     "canvas": Spec(0.9, 0.7, 1.5, "oak", paints=True),      # with the easel it stands on
 }
 BLOCK = Spec(1.0, 1.0, 1.0, "slate", front=False)  # the temporary test obstacle
-SCULPTURE = Spec(1.0, 1.0, 1.0, "terracotta")      # made with create_sculpture. Its size comes from its parts
-MADE = {"block": BLOCK, "sculpture": SCULPTURE}    # can be in the room, but not conjured
+CREATION = Spec(1.0, 1.0, 1.0, "blue")      # of the robot's own design, made with create_object. Its shape decides its size
+MADE = {"block": BLOCK, "creation": CREATION}    # can be in the room, but not conjured
 
 ALIASES = {
     "couch": "sofa", "settee": "sofa", "bench": "sofa", "plant": "potted_plant", "pot_plant": "potted_plant",
     "lamp": "floor_lamp", "standing_lamp": "floor_lamp", "desk_lamp": "table_lamp", "spot_light": "spotlight",
     "shelf": "bookcase", "bookshelf": "bookcase", "shelves": "bookcase", "poem": "book", "carpet": "rug", "picture": "picture_frame",
-    "painting": "picture_frame", "easel": "canvas", "signboard": "sign", "notice": "sign", "wall_sign": "sign", "statue": "sculpture", "wall_clock": "clock", "wall_mirror": "mirror", "looking_glass": "mirror", "dining_table": "table", "dining_chair": "chair",
+    "painting": "picture_frame", "easel": "canvas", "signboard": "sign", "notice": "sign", "wall_sign": "sign", "statue": "creation", "sculpture": "creation", "wall_clock": "clock", "wall_mirror": "mirror", "looking_glass": "mirror", "dining_table": "table", "dining_chair": "chair",
 }
 
 COLORS = {
@@ -78,12 +78,12 @@ COLORS = {
 READY_MADE = {"sunburst": "a sunburst over hills", "shapes": "abstract shapes"}
 
 SIZE_WORDS = {"small": 0.8, "medium": 1.0, "large": 1.25}
-SCULPTURE_HEIGHTS = {"small": 0.4, "medium": 1.0, "large": 1.8}
-SMALL = 0.5          # sculptures up to this high can stand on tables
+CREATION_HEIGHTS = {"small": 0.4, "medium": 1.0, "large": 1.8}
+SMALL = 0.5          # creations up to this high can stand on tables
 MAX_TEXT = 100       # characters on a sign
 MAX_LAMPS = 8        # the browser draws every light for real, so there is a limit
 MAX_SPOTLIGHTS = 6
-MAX_SCULPTURES = 20
+MAX_CREATIONS = 20
 MAX_ITEMS = 60
 
 
