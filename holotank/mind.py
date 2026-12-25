@@ -290,11 +290,13 @@ class Journal:
     def __init__(self, file):
         self.file = file
         self.entries = deque(maxlen=2000)
+        self.plans = 0      # how many there have been, with those too old to be in entries
         if file.exists():
+            self.read(file.read_text(encoding="utf-8", errors="replace"))
             if file.stat().st_size > MAX_LOG:
+                self.plans -= current_plan(self.life())[0] is not None      # it won't be carried on with
+                self.entries.clear()
                 file.rename(file.with_name(f"{file.stem}-until-{time.strftime('%Y-%m-%d-%H%M%S')}.jsonl"))
-            else:
-                self.read(file.read_text(encoding="utf-8", errors="replace"))
         self.next_id = max((e["id"] for e in self.entries), default=0) + 1
         self.first = 0      # entries with lower ids were cleared, so they are gone for good
 
@@ -304,7 +306,10 @@ class Journal:
                 entry = json.loads(modern(line))
                 if entry["kind"] == "reset":        # how older versions marked a fresh start
                     self.entries.clear()
+                    self.plans = 0
                 elif entry["kind"] in ("thought", "plan", "turn", "note") and isinstance(entry["id"], int):
+                    if entry["kind"] == "plan":     # older logs don't have the number
+                        self.plans = entry["cycle"] = entry["cycle"] if isinstance(entry.get("cycle"), int) else self.plans + 1
                     for action in entry.get("actions") or ():
                         if "sculpture" in action:
                             action["creation"] = action.pop("sculpture")
@@ -322,11 +327,13 @@ class Journal:
         draft.write_text(text, encoding="utf-8")
         os.replace(draft, self.file)
         self.entries.clear()
+        self.plans = 0
         self.read(text)
         self.next_id, self.first = max((e["id"] for e in self.entries), default=0) + 1, 0
 
     def clear(self):
         self.entries.clear()
+        self.plans = 0
         self.first = self.next_id
         try:
             self.file.unlink(missing_ok=True)
@@ -339,6 +346,8 @@ class Journal:
     def new(self, kind, **fields):
         entry = {"id": self.next_id, "time": time.time(), "kind": kind, **fields}
         self.next_id += 1
+        if kind == "plan":
+            self.plans = entry["cycle"] = self.plans + 1
         self.entries.append(entry)
         return entry
 
@@ -731,6 +740,7 @@ class Mind:
         size = self.settings.server["context"]
         return {"type": "mind", "state": self.state, "detail": self.detail, "running": self.wanted,
                 "context": {"used": self.used, "size": size, "fades": round((size - self.limit) * FULL)} if self.used else None,
+                "cycles": self.journal.plans - bool(plan),      # a cycle is over when its plan is
                 "model": self.settings.server["model"], "plan": plan and {"id": plan["id"], "text": plan["plan"], "steps": plan.get("steps") or [], "done": done},
                 "reading": self.reading, "looking": self.looking, **self.crafting, "bubble": self.bubble}
 

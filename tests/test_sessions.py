@@ -68,6 +68,7 @@ def test_a_session_comes_back_after_a_reset(tmp_path, monkeypatch):
     before, after, status, views, personality = live(tmp_path, monkeypatch, model, steps, sees=True)
     assert after == before and [o["id"] for o in after[0]["objects"]] == ["sofa_1"] and after[0]["paint"]
     assert status["state"] == "paused" and not status["running"] and status["plan"]["done"] == 2 and status["context"] is None
+    assert status["cycles"] == 0 and [e["cycle"] for e in after[1] if e["kind"] == "plan"] == [1]
     assert list(views.values()) == [JPEG] and personality == "SECRET-CHARACTER"
     told = model.asked[5]["messages"][1]["content"]
     assert "3. Read a book (next)" in told and "You noticed: Soft." in told and "sofa_1" in told

@@ -1198,6 +1198,57 @@ def test_the_page_is_told_how_full_the_context_is(tmp_path, monkeypatch):
     assert before is None and seen[:2] == [1500, 8000] and now == {"used": 8000, "size": 32000, "fades": 24700} and after is None
 
 
+def test_cycles_are_counted_when_their_plan_is_over(tmp_path, monkeypatch):
+    """Done, given up or ended by the robot: each time it is back to taking stock."""
+    lost = says(call("use_object", object="lamp_9"))
+    model = FakeModel(plans(steps=("Make a stool", "Wait")), says(call("conjure_object", type="stool", at=[1, 1])), says(call("wait")),
+                      plans("I want to read."), lost, {**lost}, {**lost},
+                      plans("I want to rest."), says(call("finish_plan", outcome="Rested.")), plans("I want to look."))
+
+    async def steps(mind, client):
+        seen, broadcast = [mind.status()["cycles"]], mind.session.broadcast
+
+        async def listen(message):
+            if message["type"] == "mind":
+                seen.append((message["state"], message["plan"] and message["plan"]["text"], message["cycles"]))
+            await broadcast(message)
+        mind.session.broadcast = listen
+        mind.start()
+        await until(lambda: len(model.asked) == 11)
+        await mind.pause()
+        await until(lambda: mind.idle)
+        for tool in ("wait", "wait"):       # by hand
+            await mind.by_hand(tool, {})
+        paused, kept = mind.status()["cycles"], Journal(tmp_path / "log.jsonl")
+        await mind.reset()
+        return seen, paused, kept, mind.status()["cycles"]
+    seen, paused, kept, after = live(tmp_path, monkeypatch, model, steps)
+    assert seen[0] == 0 and {(plan, cycles) for state, plan, cycles in seen[1:] if plan} == {
+        ("I want to make this place cosy.", 0), ("I want to read.", 1), ("I want to rest.", 2), ("I want to look.", 3)}
+    assert [cycles for state, plan, cycles in seen[1:] if state == "reflecting"] == [0, 1, 2, 3]
+    assert paused == 3 and after == 0
+    assert kept.plans == 4 and current_plan(kept.life())[0]["plan"] == "I want to look."        # as after a restart
+
+
+def test_cycles_outlast_the_log(tmp_path, monkeypatch):
+    file = tmp_path / "log.jsonl"
+    old = [{"id": n, "time": 1.0, "kind": kind, **({"plan": "Rest.", "steps": ["Wait"]} if kind == "plan" else {"text": "Hm."})}
+           for n, kind in enumerate(["thought", "plan"] * 1500, 1)]
+    file.write_text("".join(json.dumps(e) + "\n" for e in old))        # from before they were numbered, and more than are remembered
+    journal = Journal(file)
+    assert len(journal.entries) == 2000 and journal.plans == 1500 == journal.entries[-1]["cycle"]
+    journal.keep(journal.new("plan", plan="Walk.", steps=["Walk"]))
+    kept = journal.text()       # what a session saves: only what is remembered
+    journal.clear()
+    assert journal.plans == 0 and journal.new("plan", plan="Sit.")["cycle"] == 1
+    journal.replace(kept)
+    assert journal.plans == 1501 == Journal(file).plans
+    monkeypatch.setattr(minds, "MAX_LOG", 1000)
+    again = Mind(SimpleNamespace(), tmp_path)       # a new log is started, so the unfinished plan is forgotten
+    assert not again.journal.entries and not file.exists() and again.status()["cycles"] == 1500 and again.journal.next_id == 1
+    assert again.journal.new("plan", plan="Look.", steps=["Look"])["cycle"] == 1501 and again.status()["cycles"] == 1500
+
+
 def test_memory_cut_down_on_a_guess_comes_back(tmp_path, monkeypatch):
     """Before the server has counted any tokens the guess is low, so after a restart too much would stay cut down."""
     model = FakeModel(plans(), says(call("wait")))

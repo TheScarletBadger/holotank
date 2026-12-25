@@ -40,6 +40,7 @@ button { padding: 8px 14px; font: inherit; font-weight: 600; color: #221a00; bac
 #memory-bar { position: relative; flex: 1; max-width: 160px; height: 5px; background: #18263e; border-radius: 3px; }
 #memory-bar i { display: block; height: 100%; min-width: 3px; background: var(--blue); border-radius: 3px; transition: width 0.4s; }
 #memory-bar b { position: absolute; top: -3px; width: 2px; height: 11px; background: var(--dim); }
+#cycles { font-size: 12px; font-variant-numeric: tabular-nums; color: var(--dim); }
 
 #plan { padding: 10px 12px; margin-bottom: 12px; background: #0f1b30; border-radius: 6px; }
 #plan span { font-size: 11px; color: var(--dim); }

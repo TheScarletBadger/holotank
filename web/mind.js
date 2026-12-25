@@ -262,6 +262,7 @@ export function showMind(mind) {
   $('state').dataset.state = mind.state;
   $('model-name').textContent = mind.model || 'No model chosen';
   showContext(mind.context);
+  $('cycles').textContent = `Cycles ${mind.cycles.toLocaleString()}`;
   $('plan').hidden = !mind.plan;
   $('plan-text').textContent = mind.plan?.text ?? '';
   $('plan').querySelector('.steps')?.remove();
