@@ -12,17 +12,17 @@ Holotank provides an initially empty 3D environment where a robot avatar is plac
 creating objects of its own design, painting, writing signs, looking through its own eyes, lighting, saving, the text world map, and a
 model that decides what to do.
 
-Note: Holotank is entirely vibe-coded I take no credit for it's code.
+Note: Holotank is entirely vibe-coded. I take no credit for its code.
 
 ## Example
 
-One run of 50 actions, starting from an empty room. The bot chose everything in it, drew the paintings and designed the majority of the 3D
+The first four cycles of one run, starting from an empty room. The bot chose everything in it, drew the paintings and designed the majority of the 3D
 objects. The LLM here was Claude Opus 5.6; Creative abilities and directions vary widely by model.
 
 | | |
 |---|---|
-| **After 1 cycle**<br>![An empty grid room with a sunrise painted on one wall](docs/example/after-01.jpg) | **After 10 cycles**<br>![A standing stone under a spotlight on a painted beach, with a driftwood trunk](docs/example/after-10.jpg) |
-| **After 25 cycles**<br>![The coast painted on every wall, with a rowing boat, a lit lantern and a pole hung with shells](docs/example/after-25.jpg) | **After 50 cycles**<br>![A later sunrise, with a flowering tree, a rain barrel, a stool, a flask and a note on the wall](docs/example/after-50.jpg) |
+| **Empty room**<br>![The robot in an empty grid room](docs/example/cycle-0.jpg) | **After 2 cycles**<br>![A tree with a stool beside it, in front of painted evening hills and a moon over water](docs/example/cycle-2.jpg) |
+| **After 3 cycles**<br>![A path from the painted hills to the tree, and the robot sitting by a lantern on a bent post](docs/example/cycle-3.jpg) | **After 4 cycles**<br>![A painted shore with a wooden jetty and a bell, and the robot at the water's edge](docs/example/cycle-4.jpg) |
 
 ## Behavioural Loop
 
@@ -44,6 +44,9 @@ full, older plans are cut down to an outline: what it thought and planned while 
 read with what it thought of them. The latest plans stay whole. If that isn't enough, the oldest items in memory fade away.
 **Context** under the model's name shows how much of the context the last message to the model filled, with a mark where older plans
 start to be cut down.
+
+**Cycles**, below it, counts how many times the robot has been round the whole behavioural loop. It goes up when a plan is over,
+whether it was carried out or given up, and goes back to 0 when the room is reset. A saved session keeps its own count.
 
 ## Running Holotank
 
