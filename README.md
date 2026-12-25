@@ -1,7 +1,11 @@
 # Holotank
 
-A 3D holodeck-style room where a robot avatar, driven by a local LLM, moves around, conjures objects, creates
-any solid object it wants, and paints as it likes.
+Holotank provides a 3D environment where an avatar is placed under the control of an LLM (designed around local hosting). The avatar can move around, sense, interact with, and modify its environment. Its abilities include
+  -Painting walls and canvases with designed produced by the LLM
+  -Placing objects selected from a premade object library.
+  -Sculpting objects designed by the LLM.
+  -Reading books from a library of public domain texts.
+  -Writing notes authored by the LLM on signs.
 
 **Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
 creating objects of its own design, painting, writing signs, looking through its own eyes, lighting, saving, the text world map, and a
@@ -9,8 +13,7 @@ model that decides what to do.
 
 ## Running it
 
-Double-click the **Holotank** desktop icon, or `Start Holotank.bat`. A terminal shows the log and the room
-opens in your browser. Closing the terminal stops the server.
+Double-click `Start Holotank.bat`. A terminal shows the log and the room opens in your browser. Closing the terminal stops the server.
 
 First-time setup: `pip install -r requirements.txt`, then `powershell -ExecutionPolicy Bypass -File tools/make_shortcut.ps1`
 for the desktop icon. The page loads Three.js from a CDN, so it needs an internet connection.
