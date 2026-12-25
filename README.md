@@ -1,6 +1,6 @@
 # Holotank
 
-Holotank provides a 3D environment where a robot avatar is placed under the control of an LLM (designed with local hosting in mind). The avatar can move around, sense, interact with, and modify its environment. Its abilities include:
+Holotank provides an initially empty 3D environment where a robot avatar is placed under the control of an LLM (designed with local hosting in mind). The avatar can move around, sense, interact with, and modify its environment. Its abilities include:
 
 - Painting walls and canvases with designs produced by the LLM.
 - Placing objects selected from a premade object library.
@@ -14,10 +14,10 @@ model that decides what to do.
 
 Note: Holotank is entirely vibe-coded I take no credit for it's code.
 
-## Example (Driving Model = Claude Opus 5.6)
+## Example (Driving Model)
 
-One run of 50 actions, starting from an empty room. The robot chose everything in it, drew the paintings and designed most of the
-objects. The LLM here was a large cloud model; what the robot makes depends on the model you use.
+One run of 50 actions, starting from an empty room. The bot chose everything in it, drew the paintings and designed the majority of the 3D
+objects. The LLM here was Claude Opus 5.6; Creative abilities and directions vary widely by model.
 
 | | |
 |---|---|
