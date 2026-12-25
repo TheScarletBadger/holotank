@@ -1,6 +1,6 @@
 # Holotank
 
-Holotank provides a 3D environment where an avatar is placed under the control of an LLM (designed around local hosting). The avatar can move around, sense, interact with, and modify its environment. Its abilities include
+Holotank provides a 3D environment where an avatar is placed under the control of an LLM (designed with local hosting in mind). The avatar can move around, sense, interact with, and modify its environment. Its abilities include
   -Painting walls and canvases with designed produced by the LLM
   -Placing objects selected from a premade object library.
   -Sculpting objects designed by the LLM.
