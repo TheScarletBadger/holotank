@@ -7,7 +7,7 @@ import { lettering, penAt, WRITING } from '/sign.js';
 const HIP_X = 0.115, HIP_Y = 0.47, ANKLE_Y = 0.1, THIGH = 0.207, SHIN = 0.207;
 const SWING_TIME = 0.34, LIFT = 0.085, MAX_STRIDE = 0.18;
 const FRAME = 1 / 60;
-const UP = new THREE.Vector3(0, 1, 0);
+const UP = new THREE.Vector3(0, 1, 0), IN_HAND = new THREE.Vector3(0, 0.64, 0.33);      // where a book is held
 
 const paint = (color, roughness = 0.32, metalness = 0.08) => new THREE.MeshPhysicalMaterial(
   { color, roughness, metalness, clearcoat: 0.3, clearcoatRoughness: 0.35 });
@@ -31,6 +31,11 @@ const cylinder = (r1, r2, h, n = 28) => new THREE.CylinderGeometry(r1, r2, h, n)
 const damp = (a, b, rate, dt) => a + (b - a) * (1 - Math.exp(-rate * dt));
 const wrap = a => Math.atan2(Math.sin(a), Math.cos(a));
 const smooth = t => t * t * (3 - 2 * t);
+
+/** Which way a closed book is turned, from the ways its pages and its top point. */
+function lying(pages, top) {
+  return new THREE.Quaternion().setFromRotationMatrix(new THREE.Matrix4().makeBasis(new THREE.Vector3().crossVectors(pages, top), pages, top));
+}
 
 /** Lay a part modelled along y between two points. */
 function between(part, a, b) {
@@ -58,7 +63,8 @@ export class Robot extends THREE.Group {
     this.time = 0;
     this.nextBlink = 2;
     this.lastSwing = 1;
-    this.sit = this.raise = this.hold = this.read = this.glow = this.brushing = 0;
+    this.sit = this.raise = this.hold = this.read = this.glow = this.brushing = this.shown = 0;
+    this.flight = null;         // a book on its way from a shelf to the hands
     this.aim = new THREE.Vector3(0, 1, 1);  // where the raised arm points, in world space
     this.sway = this.bob = this.antennaBend = this.antennaSpeed = this.headYaw = this.headPitch = 0;
   }
@@ -159,12 +165,13 @@ export class Robot extends THREE.Group {
     return arm;
   }
 
-  /** A book held in both hands: closed while it is carried, open while reading. */
+  /** A book: closed while it floats over or is carried in both hands, open while reading. */
   buildBook() {
     this.book = new THREE.Group();
     this.halves = [];
-    this.book.position.set(0, 0.64, 0.33);
+    this.book.position.copy(IN_HAND);
     this.book.rotation.x = -0.75;
+    this.inHand = this.book.quaternion.clone();
     this.body.add(this.book);
     this.cover = new THREE.MeshStandardMaterial({ roughness: 0.6 });
     const paper = new THREE.MeshStandardMaterial({ color: 0xf3ead6, roughness: 0.95 }), ink = new THREE.MeshStandardMaterial({ color: 0x8a7f6c, roughness: 1 });
@@ -213,6 +220,7 @@ export class Robot extends THREE.Group {
     if (p.gesture?.kind !== this.gesture?.kind) this.began = performance.now();
     if (p.gesture?.kind === 'write') this.letters ??= lettering(p.gesture.text, p.gesture.wide, p.gesture.high);
     else this.letters = null;
+    if (p.gesture?.kind === 'float' && this.gesture?.kind !== 'float') this.takeOff(p.gesture);
     this.gesture = p.gesture;
     const far = this.pose && Math.hypot(this.pose.x - this.target.x, this.pose.z - this.target.z) > 1;
     if (!this.pose || far) {
@@ -225,6 +233,27 @@ export class Robot extends THREE.Group {
         leg.swing = 1;
       }
     }
+  }
+
+  /** A book leaves its shelf, or the place where it lies. */
+  takeOff({ at, facing, object, seconds }) {
+    const way = THREE.MathUtils.degToRad(facing), front = new THREE.Vector3(Math.sin(way), 0, -Math.cos(way));
+    this.flight = { part: 0, seconds, from: new THREE.Vector3(at[0], at[2], -at[1]), front, lying: !!object };
+    this.shown = object ? 1 : 0;        // one that lies there is seen already
+  }
+
+  /** Move the book along its way: around the robot, clear of its head, and from the front into the hands. */
+  floatBook(dt) {
+    const f = this.flight;
+    f.part = Math.min(1, f.part + dt / f.seconds);
+    const t = smooth(f.part), turn = this.quaternion.clone().multiply(this.body.quaternion).invert();
+    const from = this.body.worldToLocal(f.from.clone()), round = smooth(Math.min(1, t / 0.75)), near = smooth(Math.max(0, t / 0.75 - 1) * 3);
+    const angle = Math.atan2(from.x, from.z) * (1 - round), far = THREE.MathUtils.lerp(Math.hypot(from.x, from.z), 0.75, round);
+    const away = THREE.MathUtils.lerp(far, IN_HAND.z, near);
+    this.book.position.set(Math.sin(angle) * away, THREE.MathUtils.lerp(from.y, IN_HAND.y, t) + Math.sin(Math.PI * t) * 0.4, Math.cos(angle) * away);
+    const start = f.lying ? lying(new THREE.Vector3().crossVectors(UP, f.front), f.front.clone().negate()) : lying(f.front.clone().negate(), UP);
+    this.book.quaternion.slerpQuaternions(turn.multiply(start), this.inHand, t);
+    if (f.part === 1) this.flight = null;
   }
 
   /** Where a foot rests when the body is at the given pose. */
@@ -343,8 +372,11 @@ export class Robot extends THREE.Group {
 
   poseArms(dt) {
     const pace = Math.min(1, this.velocity.length() / 0.9);
-    const reading = this.gesture?.kind === 'read', holding = reading || this.gesture?.kind === 'carry';
-    if (this.gesture) this.aim.set(this.gesture.at[0], this.gesture.at[2], -this.gesture.at[1]);
+    const reading = this.gesture?.kind === 'read', floating = this.gesture?.kind === 'float';
+    if (this.flight) this.floatBook(dt);
+    const holding = reading || this.gesture?.kind === 'carry' || (floating && (this.flight?.part ?? 1) > 0.7);
+    if (floating && this.flight) this.aim.copy(this.body.localToWorld(this.book.position.clone()));     // follow it with the hand
+    else if (this.gesture) this.aim.set(this.gesture.at[0], this.gesture.at[2], -this.gesture.at[1]);
     const looking = this.gesture?.kind === 'look';
     this.raise = THREE.MathUtils.clamp(this.raise + (this.gesture && !holding && !looking ? dt : -dt) / 0.45, 0, 1);
     this.read = THREE.MathUtils.clamp(this.read + (reading ? dt : -dt) / 0.5, 0, 1);
@@ -355,15 +387,16 @@ export class Robot extends THREE.Group {
     this.palette.scale.setScalar(Math.max(0.02, smooth(this.brushing)));
     this.hold = THREE.MathUtils.clamp(this.hold + (holding ? dt : -dt) / 0.5, 0, 1);
     const hold = smooth(this.hold), open = smooth(this.read);
-    if (holding) this.cover.color.set(this.gesture.cover);
-    this.book.visible = hold > 0.02;
-    this.book.scale.setScalar(Math.max(0.02, hold));
+    if (holding || floating) this.cover.color.set(this.gesture.cover);
+    this.shown = THREE.MathUtils.clamp(this.shown + (holding || floating ? dt : -dt) / 0.5, 0, 1);
+    this.book.visible = this.shown > 0.08;
+    this.book.scale.setScalar(Math.max(0.02, smooth(this.shown)));
     const turning = Math.min(1, (this.time % 3.6) / 0.9);     // a page every few seconds
     this.leaf.visible = turning < 1 && open > 0.99;
     for (const half of this.halves) half.rotation.z = half.side * (0.2 + (1 - open) * 1.28);
     this.leaf.rotation.z = 0.2 + smooth(turning) * (Math.PI - 0.4);
-    // Conjuring lights up the antenna and the raised hand.
-    this.glow = damp(this.glow, this.gesture?.kind === 'conjure' ? 0.75 + 0.25 * Math.sin(this.time * 14) : 0, 9, dt);
+    // Conjuring, or making a book float, lights up the antenna and the raised hand.
+    this.glow = damp(this.glow, this.gesture?.kind === 'conjure' || (floating && !holding) ? 0.75 + 0.25 * Math.sin(this.time * 14) : 0, 9, dt);
     this.ball.material.emissiveIntensity = this.glow * 2.2;
     this.palm.material.opacity = this.glow * 0.75;
     this.palm.scale.setScalar(0.6 + this.glow * 0.5);

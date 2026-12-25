@@ -381,7 +381,7 @@ def test_drawings_are_only_sent_when_they_change(world):
 # ---- reading in a seat, and bookcases ---------------------------------------------------
 
 
-@pytest.mark.parametrize("what, at", [("book", "on table_1"), ("book", [1.6, 0.8]), ("bookcase", "north wall")])
+@pytest.mark.parametrize("what, at", [("book", "on table_1"), ("book", [2.4, -0.6]), ("bookcase", "north wall")])
 def test_a_seated_robot_fetches_its_book_and_reads_in_its_seat(world, what, at):
     conjure(world, type="table", at=[3, -1])
     conjure(world, type="armchair", at=[0, 2])
@@ -400,6 +400,57 @@ def test_a_seated_robot_fetches_its_book_and_reads_in_its_seat(world, what, at):
     assert world.heading == pytest.approx(heading) and world.gesture["object"] == ("book_1" if what == "book" else None)
     run(world, 'move(to=[0, -3])')
     assert not world.sitting and world.gesture is None
+
+
+@pytest.mark.parametrize("seat", ["armchair", "sofa", "stool"])
+@pytest.mark.parametrize("what", ["book", "bookcase"])
+def test_a_book_near_its_seat_floats_over(world, seat, what):
+    conjure(world, type=seat, at=[0, 0], facing="south")
+    conjure(world, type=what, at=[0, 2], facing="south")
+    run(world, f'use_object(object="{seat}_1")')
+    before = world.pos, world.stand, world.heading
+    finish, seen = tools.start(world, "use_object", {"object": f"{what}_1"}), []
+    while world.moving:
+        world.step(1 / 20)
+        assert (world.sitting, world.sit, world.pos, world.stand, world.heading) == (f"{seat}_1", 1, *before)
+        if world.gesture and world.gesture not in seen:
+            seen.append(world.gesture)
+    assert finish() == f"Read {world.read[-1]}." and world.reading
+    assert [g["kind"] for g in seen] == ["reach", "float", "read"]
+    assert seen[1]["at"][:2] == ([0, 2] if what == "book" else [0, 1.83]) and seen[1]["facing"] == 180 and seen[1]["seconds"] == tools.FLIGHT
+    assert {g.get("object") for g in seen[1:]} == {"book_1" if what == "book" else None}
+
+
+@pytest.mark.parametrize("gap, floats", [(1.98, True), (2.02, False)])
+def test_near_is_measured_between_the_edges(world, gap, floats):
+    conjure(world, type="armchair", at=[0, -2], facing="south")
+    conjure(world, type="bookcase", at=[0, -2 + 0.85 / 2 + gap + 0.17], facing="south")
+    run(world, 'use_object(object="armchair_1")')
+    tools.start(world, "use_object", {"object": "bookcase_1"})
+    kinds = set()
+    while world.moving:
+        world.step(1 / 20)
+        kinds.add(world.gesture and world.gesture["kind"])
+    assert ("float" in kinds) == floats and ("carry" in kinds) != floats and world.sitting == "armchair_1"
+
+
+def test_a_book_floats_from_where_it_could_not_walk_to(world):
+    conjure(world, type="armchair", at=[0, 0], facing="south")
+    conjure(world, type="bookcase", at=[0, 1.5], facing="north")
+    world.put(replace(world.items["bookcase_1"], y=1.5, x=0))
+    run(world, 'use_object(object="armchair_1")')
+    for x, y in ((-1.05, 1.5), (1.05, 1.5), (0, 2.2), (0, 0.85), (-1.1, 2.2), (1.1, 2.2), (-1.1, 0.8), (1.1, 0.8)):
+        world.put(replace(world.items["bookcase_1"], id=f"wall{x}{y}", kind="table", x=x, y=y, w=1.0, d=0.7, h=0.7))
+    with pytest.raises(ToolError, match="Can't reach"):
+        tools.approach(world, world.items["bookcase_1"])
+    assert run(world, 'use_object(object="bookcase_1")').startswith("Read ") and world.sitting == "armchair_1"
+
+
+def test_standing_it_still_walks_to_a_near_bookcase(world):
+    conjure(world, type="armchair", at=[0, 2])
+    conjure(world, type="bookcase", at=[1.5, 2])
+    run(world, 'use_object(object="bookcase_1")')
+    assert world.gesture["kind"] == "read" and not world.sitting and math.dist(world.pos, (1.5, 2)) < 1
 
 
 def test_nothing_goes_on_top_of_a_bookcase(world):

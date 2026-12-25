@@ -27,6 +27,8 @@ NO_PICTURE = "Only a picture frame has a picture and a title, so those were igno
 IN_CODE = "The colours of something you created are part of its design. Change them with redesign_object."
 PAINT_BY_USING = "A canvas gets its picture when you use it, so picture and title were ignored."
 COVERS = ("red", "teal", "mustard", "navy", "terracotta", "green")     # books in a bookcase
+FROM_SEAT = 2.0            # metres from its seat that a robot can have a book come to it, without getting up
+FLIGHT = 1.8               # seconds that takes
 PAINT_TIME = 5.2            # seconds to paint a canvas. PAINTING in web/paint.js is a little shorter
 EYES = 1.15                 # height of its eyes when it stands
 VIEW = (0.577, 0.433)       # how far it sees to each side and up or down, per metre ahead. ACROSS in web/eyes.js is the same
@@ -515,13 +517,15 @@ def use_object(world, object):
 
 
 def read_from(world, item):
-    """Take a book and open it, back in the seat if the robot was sitting. It stays open until put_down() or the next command."""
+    """Take a book and open it, back in the seat if the robot was sitting. It stays open until put_down() or the next command.
+    Close to its seat it doesn't get up: the book floats over."""
     poem = item.poem or pick(world.read)
-    path, end = approach(world, item)
     at = (item.x, item.y, item.z + item.h * 0.6)
     cover = COLORS.get(item.color, item.color) if item.kind == "book" else COLORS[random.choice(COVERS)]
 
     seat, spot, stand = world.items.get(world.sitting), world.pos, world.stand
+    near = seat and seat.distance(item) <= FROM_SEAT + 1e-6
+    path, end = ([], spot) if near else approach(world, item)
 
     def holding(kind):
         return {"kind": kind, "at": [round(v, 3) for v in at], "cover": cover, "object": item.id if item.kind == "book" else None}
@@ -532,8 +536,15 @@ def read_from(world, item):
     def take():
         world.gesture = holding("carry")
 
+    def float_over():
+        front = item.world(0, item.d / 2) if item.kind == "bookcase" else item.pos
+        world.gesture = {**holding("float"), "at": [round(v, 3) for v in (*front, at[2])], "facing": item.heading, "seconds": FLIGHT}
+
     def look_inside():
         world.open_book(poem, holding("read"))
+    if near:
+        world.begin([("do", reach), ("wait", 0.7), ("do", float_over), ("wait", FLIGHT), ("do", look_inside), ("wait", 0.6)])
+        return lambda: f"Read {poem}."
     phases = walk(world, path, bearing(end, item.pos)) + [("do", reach), ("wait", 0.7)]
     if seat:
         back = [*reversed(path[:-1]), stand] if path else []

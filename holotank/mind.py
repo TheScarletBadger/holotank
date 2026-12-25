@@ -16,7 +16,7 @@ from .paint import PATTERNS, SURFACES, listed
 from .parts import build
 from .sessions import Sessions
 from .settings import Settings
-from .tools import TOOLS
+from .tools import FROM_SEAT, TOOLS
 from .world import modern, plain
 
 log = logging.getLogger("holotank")
@@ -31,7 +31,7 @@ memory and senses arrive by themselves each turn. From here on, every choice is 
 
 def options():
     """Everything that can be made, by what it is for."""
-    notes = {"book": " (always the same poem)", "bookcase": " (a different poem each time)", "canvas": " (starts blank)", "sign": f" (you are asked for up to {MAX_TEXT} characters as soon as it hangs, and again when you use it)"}
+    notes = {"book": f" (always the same poem). From a seat you can read anything within {FROM_SEAT:.0f} m without getting up", "bookcase": " (a different poem each time)", "canvas": " (starts blank)", "sign": f" (you are asked for up to {MAX_TEXT} characters as soon as it hangs, and again when you use it)"}
     groups, left = [], dict(SPECS)
     for use, fits in (("Sit on", lambda s: s.seat), ("Read", lambda s: s.reads), ("Paint a picture on", lambda s: s.paints), ("Write on", lambda s: s.writes),
                       ("See yourself in", lambda s: s.mirrors),
@@ -158,7 +158,7 @@ AREA_SIZE = numbers("[width, height] of the painted area in metres")
 ABILITIES = {
     "move": ("Walk somewhere, turn to face something, or both.",
              {"to": either('[x, y], a wall, a corner, or the id of an object or painted layer'), "face": FACING}, ()),
-    "conjure_object": ("Make a ready-made object appear, anywhere in the room. It works from where you are, without walking there first.",
+    "conjure_object": ("Make a ready-made object appear, anywhere in the room. It works from where you are.",
                        {"type": words("What to make", SPECS), "at": WHERE, "facing": FRONT, "color": COLOR, "size": SIZE,
                         "target": TARGET, "picture": PICTURE, "title": TITLE}, ("type", "at", "facing")),
     "modify_object": ("Move, turn, recolour or resize any object in the room, your own creations included, or change the picture in a frame. "
@@ -166,8 +166,8 @@ ABILITIES = {
                       {"object": ITEM, "at": WHERE, "facing": FACING, "color": COLOR, "size": SIZE, "target": TARGET,
                        "picture": PICTURE, "title": TITLE}, ("object",)),
     "remove_object": ("Erase any object in the room, your own creations included. It works from where you are.", {"object": ITEM}, ("object",)),
-    "use_object": ("Walk to an object and use it: sit on a seat, switch a light on or off, read a book or something from a bookcase, paint a picture on a "
-                   "canvas, write on a sign, or see yourself in a mirror. For a canvas or sign you are then asked for the picture or text.", {"object": ITEM}, ("object",)),
+    "use_object": ("Walk to an object and use it: sit on a seat, switch a light on or off, read from a book or bookcase, paint on a canvas, "
+                   "write on a sign, or see yourself in a mirror. For a canvas or sign you are then asked for the picture or text.", {"object": ITEM}, ("object",)),
     "create_object": ("Create any solid object you want, of your own design, anywhere in the room. It works from where you are. You are then asked to "
                       "design it, by writing 3D code.",
                       {"at": WHERE, "size": words("How big: small is about 0.4 m high and can stand on a table, medium 1 m, large 1.8 m",

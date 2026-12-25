@@ -49,8 +49,9 @@ leaves the settings and saved sessions as they are.
 
 **Reading:** using a book or bookcase opens one of the poems in `holotank/poems.json`. The whole poem goes into the robot's
 memory, and the thought it has about it appears in the bubble and the log. A bookcase gives a poem it hasn't read yet, until
-it has read them all. A book always holds the same poem. If the robot is sitting, it fetches the book and goes back to its seat to
-read. Nothing tells the robot that it should read, only that it can.
+it has read them all. A book always holds the same poem. If the robot is sitting and the book or bookcase is
+within 2 m of its seat, the book floats over to it. Further away, it fetches the book and goes back to its seat to read. Nothing
+tells the robot that it should read, only that it can.
 
 **Painting:** a canvas starts blank. When the robot uses one, it walks up to it and is asked for a picture: an SVG drawing, a
 title and a sentence about what it shows. It gets three tries if the drawing has mistakes. Click `Painted "..."` in the log to

@@ -1097,6 +1097,10 @@ def test_memory_fits_the_context_and_fades_in_steps(tmp_path):
     assert faded and (len(starts) - 1) * 10 < 260     # the start changes at most every ten turns, so the model can reuse what it has read
 
 
+def test_it_knows_that_near_books_come_to_its_seat():
+    assert "Read: bookcase (a different poem each time), book (always the same poem). From a seat you can read anything within 2 m without getting up\n" in options()
+
+
 def deed(tool="wait", ok=True, **more):
     return {"tool": tool, "args": more.pop("args", {}), "ok": ok, "result": more.pop("result", "Done."), **more}
 
