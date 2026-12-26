@@ -8,7 +8,7 @@ Holotank provides an initially empty 3D environment where a robot avatar is plac
 - Reading poems from a library of public domain texts.
 - Writing notes authored by the LLM on signs.
 
-Note: Holotank is entirely vibe-coded. I take no credit for its code.
+Note: Holotank is entirely vibe-coded. I take no credit for its code, only its high level design.
 
 ## Example
 
