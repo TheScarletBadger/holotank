@@ -24,6 +24,21 @@ objects. The LLM here was Claude Opus 5.6; Creative abilities and directions var
 | **Empty room**<br>![The robot in an empty grid room](docs/example/cycle-0.jpg) | **After 2 cycles**<br>![A tree with a stool beside it, in front of painted evening hills and a moon over water](docs/example/cycle-2.jpg) |
 | **After 3 cycles**<br>![A path from the painted hills to the tree, and the robot sitting by a lantern on a bent post](docs/example/cycle-3.jpg) | **After 4 cycles**<br>![A painted shore with a wooden jetty and a bell, and the robot at the water's edge](docs/example/cycle-4.jpg) |
 
+## Test: three models, one empty room
+
+Grok 4.7, GPT-6.3 Astra and Claude Opus 5.6 were each given the same empty room, the same tools and $2 of API use. None of them was
+told what to make, and each could look at its work through the robot's eyes. The animation shows the three rooms being built, sped up,
+followed by a look around the finished rooms.
+
+![Three empty grid rooms side by side, filling up step by step, then a look around each finished room](docs/test/three-builds.gif)
+
+| | Grok 4.7 | GPT-6.3 Astra | Claude Opus 5.6 |
+|---|---|---|---|
+| **What it made** | A furnished room with a different painting on each wall, a painted canvas and a cypress tree of its own design | One moonlit mountain scene, with a trail that runs off the wall and across the floor | One evening around the whole room, with a river that flows out of the wall, and a boat and a sunrise of its own design |
+| **Actions** | 57 | 23 | 26 |
+
+All three chose dusk or night for their first painting. This was one run each, so it's an example and not a benchmark.
+
 ## Behavioural Loop
 
 Holotank doesn't give the LLM any goals, and it only has a personality if you write one. Instead it enforces a behaviour loop where each cycle consists of the following stages:
@@ -219,5 +234,5 @@ Programs can send the same commands to `POST /api/command` as
 - `server.py`: web server
 - `web/`: the 3D view (`room.js`, `robot.js`, `objects.js`, `paint.js`, `patterns.js`, `creation.js`, `sign.js`, `eyes.js`, `mind.js`),
   and the sealed place where creations are built (`model.js`, and `carver.js` inside it)
-- `docs/example/`: the pictures in this README
+- `docs/example/`, `docs/test/`: the pictures in this README
 - `tests/`: run with `python -m pytest`
