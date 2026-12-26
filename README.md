@@ -8,10 +8,6 @@ Holotank provides an initially empty 3D environment where a robot avatar is plac
 - Reading poems from a library of public domain texts.
 - Writing notes authored by the LLM on signs.
 
-**Working so far:** the room, the animated robot, moving, conjuring, changing, removing and using objects,
-creating objects of its own design, painting, writing signs, looking through its own eyes, lighting, saving, the text world map, and a
-model that decides what to do.
-
 Note: Holotank is entirely vibe-coded. I take no credit for its code.
 
 ## Example
